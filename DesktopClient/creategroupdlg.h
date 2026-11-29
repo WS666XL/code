@@ -25,7 +25,7 @@ public:
 
 private slots:
     void slot_submit();          //点创建：校验后发 1055
-    void slot_create_rsp(bool success, int thread_id, QString name, int member_count);
+    void slot_create_rsp(bool success, int thread_id, QString name, int member_count, int owner_id);
 
 private:
     void loadFriendList();       //把好友列表装进多选列表

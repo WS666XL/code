@@ -48,6 +48,8 @@ public:
     bool RemoveFriend(int uid);
     //删除好友后连会话缓存一起移除（按对方 uid 找 thread_id）
     void RemoveChatThreadByOtherUid(int uid);
+    //按 thread_id 移除会话缓存（被踢出群/群解散时清理）
+    void RemoveChatThreadByThreadId(int thread_id);
     //头像变更（1057）：更新内存里该用户的 icon 文件名。
     //登录时 icon 是从 DB 拉的，运行期间对方换头像只能靠通知同步；
     //不更新这里的话，列表/气泡后续重绘仍会用旧 icon（重登录才恢复）

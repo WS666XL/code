@@ -55,6 +55,10 @@ public:
 	Status NotifyKickUser(::grpc::ServerContext* context,
 		const KickUserReq* request, KickUserRsp* response) override;
 
+	// 通用跨节点实时推送转发
+	Status ForwardNotify(::grpc::ServerContext* context,
+		const message::ForwardNotifyReq* request, message::ForwardNotifyRsp* response) override;
+
 	bool GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo>& userinfo);
 
 	// main 里把 CServer 智能指针注入进来，踢人时用它清除 session

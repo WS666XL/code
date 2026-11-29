@@ -72,8 +72,21 @@ enum ReqId{
     ID_DELETE_CHAT_MSG_RSP = 1062,   //删除单条消息回包
     ID_SET_FRIEND_REMARK_REQ = 1063, //设置好友备注（写 friend.back）
     ID_SET_FRIEND_REMARK_RSP = 1064, //设置好友备注回包
-    ID_DELETE_FRIEND_REQ = 1065,     //删除好友（只删自己这一侧）
+    ID_DELETE_FRIEND_REQ = 1065,     //删除好友（双向删除并清空聊天记录）
     ID_DELETE_FRIEND_RSP = 1066,     //删除好友回包
+    ID_NOTIFY_CREATE_GROUP_REQ = 1067, //建群实时推送
+    ID_GET_GROUP_MEMBERS_REQ = 1068,   //拉取群成员列表
+    ID_GET_GROUP_MEMBERS_RSP = 1069,   //拉取群成员列表回包
+    ID_KICK_GROUP_MEMBER_REQ = 1070,   //群主踢人
+    ID_KICK_GROUP_MEMBER_RSP = 1071,   //群主踢人回包
+    ID_NOTIFY_KICK_GROUP_MEMBER_REQ = 1072, //群踢人实时推送
+    ID_DISSOLVE_GROUP_REQ = 1073,      //群主解散群聊
+    ID_DISSOLVE_GROUP_RSP = 1074,      //群主解散群聊回包
+    ID_NOTIFY_DISSOLVE_GROUP_REQ = 1075, //群解散实时推送
+    ID_NOTIFY_DELETE_FRIEND_REQ = 1076,  //双向删除好友实时推送
+    ID_QUIT_GROUP_REQ = 1077,            //非群主主动退出群聊
+    ID_QUIT_GROUP_RSP = 1078,            //非群主主动退出群聊回包
+    ID_NOTIFY_QUIT_GROUP_REQ = 1079,     //成员退群实时推送
     ID_UPDATE_USER_INFO_REQ = 1020,  //修改个人资料（昵称/描述）
     ID_UPDATE_USER_INFO_RSP = 1022,  //修改个人资料回包
 };

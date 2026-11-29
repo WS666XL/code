@@ -173,6 +173,17 @@ message NotifyAvatarUpdateRsp {
   int32 uid = 2;
 }
 
+// 通用跨节点实时通知转发（建群/踢人/解散群/双向删好友等统一走此 RPC）
+message ForwardNotifyReq {
+  int32 to_uid = 1;
+  int32 msg_id = 2;
+  string payload = 3;
+}
+
+message ForwardNotifyRsp {
+  int32 error = 1;
+}
+
 service ChatService {
 	rpc NotifyAddFriend(AddFriendReq) returns (AddFriendRsp) {}
 	rpc RplyAddFriend(RplyFriendReq) returns (RplyFriendRsp) {}
@@ -182,4 +193,5 @@ service ChatService {
 	rpc NotifyKickUser(KickUserReq) returns (KickUserRsp){}
 	rpc NotifyChatImgMsg(NotifyChatImgReq) returns (NotifyChatImgRsp){}
 	rpc NotifyAvatarUpdate(NotifyAvatarUpdateReq) returns (NotifyAvatarUpdateRsp){}
+	rpc ForwardNotify(ForwardNotifyReq) returns (ForwardNotifyRsp){}
 }

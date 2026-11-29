@@ -157,14 +157,15 @@ private:
     struct DownloadCtx {
         int owner_uid = 0;
         QString name;          //服务器文件名（暂停/继续按它找回上下文）
-        QString client_path;   //临时文件路径（UUID，断点续传用）
+        QString client_path;   //缓存目标路径（聊天图片/头像=最终路径；聊天文件=AppData UUID）
+        QString tmp_path;      //写入中的临时文件路径（头像按进程 PID 隔离，避免同机多开互相覆盖 .tmp）
         QString final_path;    //最终保存路径（聊天文件=下载目录+原始文件名；图片/头像为空）
         int next_seq = 1;      //下一块要请求的 seq
         bool in_flight = false;//已发出 1033、等 1034 回包
         bool paused = false;   //暂停：回包到达后不再请求下一块
         bool resume_allowed = false; //是否允许从 .tmp 断点续传（聊天的唯一文件名才允许；
                                      //头像 head.png 会被后续新头像复用，半截 .tmp 不能续）
-        bool resume_tried = false;   //已尝试过续传，服务器拒绝后不再重试，避免死循环
+        bool resume_tried = false;   //已尝试过重下，服务器拒绝后不再重试，避免死循环
     };
     QHash<QString, DownloadCtx> _downloading;
 

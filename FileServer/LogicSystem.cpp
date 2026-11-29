@@ -18,10 +18,12 @@ namespace {
 		return std::to_string(uid) + "|" + md5;
 	}
 
-	//下载进度 key：owner_uid|name。不同用户的头像都叫 head.png，
-	//只按文件名存 Redis 会互相覆盖，必须带上所有者 uid
-	std::string DownloadProgressKey(int owner_uid, const std::string& name) {
-		return std::to_string(owner_uid) + "|" + name;
+	//下载进度 key：uid|owner_uid|name。
+	//1. 带 owner_uid：不同用户的头像都叫 head.png，不能互相覆盖；
+	//2. 带请求者 uid：多客户端（如好友收到 1057 通知同时拉同一个人的新头像、或群成员同时拉图）
+	//   并发下载同一份文件时，必须隔离各自的下载进度，否则 B 的 seq=1 会把 A 的进度重置，导致 A 报 FileSeqInvalid(1017)
+	std::string DownloadProgressKey(int uid, int owner_uid, const std::string& name) {
+		return std::to_string(uid) + "|" + std::to_string(owner_uid) + "|" + name;
 	}
 }
 
@@ -451,7 +453,7 @@ void LogicWorker::RegisterCallBacks()
 			}
 			infile.close();
 
-			std::string download_key = DownloadProgressKey(owner_uid, name);
+			std::string download_key = DownloadProgressKey(uid, owner_uid, name);
 			// 回调在 DownloadWorker 线程里执行：session->Send 内部有锁，跨线程安全
 			auto callback = [session, name, client_path, seq](const Json::Value& result) {
 				Json::Value rtvalue = result;
@@ -464,7 +466,7 @@ void LogicWorker::RegisterCallBacks()
 			auto task = std::make_shared<DownloadTask>(
 				download_key, file_path_str, name, seq, callback);
 			std::hash<std::string> hash_fn;
-			int index = hash_fn(name) % DOWN_LOAD_WORKER_COUNT;
+			int index = hash_fn(download_key) % DOWN_LOAD_WORKER_COUNT;
 			FileSystem::GetInstance()->PostDownloadTaskToQue(task, index);
 	};
 

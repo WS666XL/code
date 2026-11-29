@@ -61,11 +61,17 @@ private:
 	void UpdateUserInfo(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
 	// 设置好友备注（单侧，写 friend.back）
 	void SetFriendRemark(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	// 删除好友（单侧：只删自己的 friend 行）
+	// 删除好友（双向删除 + 彻底清空聊天记录 + 实时通知对方）
 	void DeleteFriend(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
 	void DealChatImgMsg(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	// day41 群聊：建群（发起人选好友成群）
+	// 群聊管理：建群（实时推送成员）、拉群成员、群主踢人、群主解散群、非群主退群
 	void DealCreateGroup(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void GetGroupMembersHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void KickGroupMemberHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void DissolveGroupHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void QuitGroupHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	// 统一推送给在线用户（自动判定本节点直发或跨节点 gRPC ForwardNotify）
+	void PushNotifyToUser(int to_uid, short msg_id, const std::string& payload);
 	bool GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo>& userinfo);
 	bool isPureDigit(const std::string& str);
 	void GetUserByUid(std::string uid_str, Json::Value& rtvalue);

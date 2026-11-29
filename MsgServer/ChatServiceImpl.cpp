@@ -268,3 +268,16 @@ void ChatServiceImpl::RegisterServer(std::shared_ptr<CServer> pServer)
 {
 	_p_server = pServer;
 }
+
+Status ChatServiceImpl::ForwardNotify(::grpc::ServerContext* context,
+	const message::ForwardNotifyReq* request, message::ForwardNotifyRsp* response)
+{
+	(void)context;
+	response->set_error(ErrorCodes::Success);
+	auto session = UserMgr::GetInstance()->GetSession(request->to_uid());
+	if (!session) {
+		return Status::OK;
+	}
+	session->Send(request->payload(), static_cast<short>(request->msg_id()));
+	return Status::OK;
+}

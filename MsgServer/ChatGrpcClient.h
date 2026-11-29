@@ -113,6 +113,8 @@ public:
 	TextChatMsgRsp NotifyTextChatMsg(std::string server_ip, const TextChatMsgReq& req, const Json::Value& rtvalue);
 	// 通知目标节点踢掉 uid（异地登录时由登录节点跨服调用）
 	KickUserRsp NotifyKickUser(std::string server_ip, const KickUserReq& req);
+	// 通用跨节点实时通知转发（建群/踢人/解散群/双向删好友）
+	message::ForwardNotifyRsp ForwardNotify(const std::string& server_ip, int to_uid, short msg_id, const std::string& payload);
 private:
 	ChatGrpcClient();
 	unordered_map<std::string, std::unique_ptr<ChatConPool>> _pools;

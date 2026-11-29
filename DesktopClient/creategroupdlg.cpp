@@ -51,11 +51,14 @@ CreateGroupDlg::CreateGroupDlg(QWidget *parent)
             this, &CreateGroupDlg::slot_create_rsp);
 }
 
-//把当前登录用户的好友装进多选列表（显示昵称，data 存 uid）
+//把当前登录用户的好友装进多选列表（过滤 AI 助手，显示名称，data 存 uid）
 void CreateGroupDlg::loadFriendList()
 {
     auto friends = UserMgr::GetInstance()->GetFriendListSnapshot();
     for (auto& friend_info : friends) {
+        if (!friend_info || friend_info->_uid == AI_BOT_UID) {
+            continue;
+        }
         auto* item = new QListWidgetItem(friend_info->DisplayName());
         item->setData(Qt::UserRole, friend_info->_uid);
         _friend_list->addItem(item);
@@ -93,11 +96,12 @@ void CreateGroupDlg::slot_submit()
 }
 
 void CreateGroupDlg::slot_create_rsp(bool success, int thread_id,
-                                     QString name, int member_count)
+                                     QString name, int member_count, int owner_id)
 {
     Q_UNUSED(thread_id);
     Q_UNUSED(name);
     Q_UNUSED(member_count);
+    Q_UNUSED(owner_id);
     if (success) {
         accept();   //关闭对话框（建群条目由 chatdialog 建）
     }

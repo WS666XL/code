@@ -512,27 +512,26 @@ bool MysqlDao::GetUserThreads(
 	try {
 		//群聊分支 join group_chat 带出群名（客户端 1026 建群条目要用）；
 		//成员数用 COUNT 子查询（条目显示"群名(N)"）；
-		//私聊分支 group_name 给空串、member_count 给 0，两边列数对齐才能 UNION ALL
+		//私聊分支 group_name 给空串、member_count/owner_id 给 0，两边列数对齐才能 UNION ALL
 		std::string sql =
 			"WITH all_threads AS ( "
-			"  SELECT p.thread_id, 'private' AS type, p.user1_id, p.user2_id, '' AS group_name, 0 AS member_count "
+			"  SELECT p.thread_id, 'private' AS type, p.user1_id, p.user2_id, '' AS group_name, 0 AS member_count, 0 AS owner_id "
 			"    FROM private_chat p "
 			"   WHERE (p.user1_id = ? OR p.user2_id = ?) "
 			"     AND p.thread_id > ? "
-			// 只返回"当前用户仍然保留好友"的私聊线程：
-			// 单侧删除好友后，重新登录不能把已删除的会话又拉回来
 			"     AND EXISTS (SELECT 1 FROM friend f "
 			"                  WHERE f.self_id = ? "
 			"                    AND f.friend_id = IF(p.user1_id = ?, p.user2_id, p.user1_id)) "
 			"  UNION ALL "
 			"  SELECT g.thread_id, 'group' AS type, 0 AS user1_id, 0 AS user2_id, gc.group_name, "
-			"    (SELECT COUNT(*) FROM group_chat_member m WHERE m.thread_id = g.thread_id) AS member_count "
+			"    (SELECT COUNT(*) FROM group_chat_member m WHERE m.thread_id = g.thread_id) AS member_count, "
+			"    gc.owner_id AS owner_id "
 			"    FROM group_chat_member g "
 			"    JOIN group_chat gc ON gc.thread_id = g.thread_id "
 			"   WHERE g.user_id = ? "
 			"     AND g.thread_id > ? "
 			") "
-			"SELECT thread_id, type, user1_id, user2_id, group_name, member_count "
+			"SELECT thread_id, type, user1_id, user2_id, group_name, member_count, owner_id "
 			"  FROM all_threads "
 			" ORDER BY thread_id "
 			" LIMIT ?;";
@@ -566,6 +565,7 @@ bool MysqlDao::GetUserThreads(
 			cti->_user2_id = res->getInt64("user2_id");
 			cti->_group_name = res->getString("group_name");
 			cti->_member_count = res->getInt("member_count");
+			cti->_owner_id = res->getInt("owner_id");
 			tmp.push_back(cti);
 		}
 
@@ -779,6 +779,276 @@ bool MysqlDao::GetGroupMembers(int thread_id, std::vector<int>& member_uids)
 	}
 }
 
+bool MysqlDao::GetGroupDetail(int thread_id, int& owner_id, std::string& group_name,
+	std::vector<GroupMemberInfo>& members)
+{
+	auto con = pool_->getConnection();
+	if (!con) {
+		return false;
+	}
+	Defer defer([this, &con]() {
+		pool_->returnConnection(std::move(con));
+		});
+
+	try {
+		std::unique_ptr<sql::PreparedStatement> pstmt_gc(
+			con->_con->prepareStatement("SELECT owner_id, group_name FROM group_chat WHERE thread_id = ?"));
+		pstmt_gc->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_gc(pstmt_gc->executeQuery());
+		if (!res_gc->next()) {
+			return false;
+		}
+		owner_id = res_gc->getInt("owner_id");
+		group_name = res_gc->getString("group_name");
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_m(
+			con->_con->prepareStatement(
+				"SELECT u.uid, u.name, u.nick, u.icon "
+				"FROM group_chat_member g "
+				"JOIN user u ON u.uid = g.user_id "
+				"WHERE g.thread_id = ? "
+				"ORDER BY (g.user_id = ?) DESC, g.created_at ASC, u.uid ASC"));
+		pstmt_m->setInt64(1, thread_id);
+		pstmt_m->setInt64(2, owner_id);
+		std::unique_ptr<sql::ResultSet> res_m(pstmt_m->executeQuery());
+		while (res_m->next()) {
+			GroupMemberInfo info;
+			info.uid = res_m->getInt("uid");
+			info.name = res_m->getString("name");
+			info.nick = res_m->getString("nick");
+			info.icon = res_m->getString("icon");
+			members.push_back(std::move(info));
+		}
+		return true;
+	}
+	catch (sql::SQLException& e) {
+		LLOG_ERROR << "SQLException in GetGroupDetail: " << e.what() << std::endl;
+		return false;
+	}
+}
+
+bool MysqlDao::KickGroupMember(int thread_id, int owner_uid, int target_uid,
+	std::string& group_name, std::vector<int>& remain_member_uids, int& err_code)
+{
+	err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (thread_id <= 0 || owner_uid <= 0 || target_uid <= 0 || owner_uid == target_uid) {
+		return false;
+	}
+	auto con = pool_->getConnection();
+	if (!con) {
+		return false;
+	}
+	Defer defer([this, &con]() {
+		pool_->returnConnection(std::move(con));
+		});
+	auto& conn = con->_con;
+
+	try {
+		conn->setAutoCommit(false);
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_gc(
+			conn->prepareStatement("SELECT owner_id, group_name FROM group_chat WHERE thread_id = ? FOR UPDATE"));
+		pstmt_gc->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_gc(pstmt_gc->executeQuery());
+		if (!res_gc->next()) {
+			conn->rollback();
+			return false;
+		}
+		int real_owner = res_gc->getInt("owner_id");
+		group_name = res_gc->getString("group_name");
+		if (real_owner != owner_uid) {
+			err_code = ErrorCodes::GROUP_PERM_DENIED;
+			conn->rollback();
+			return false;
+		}
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_del(
+			conn->prepareStatement("DELETE FROM group_chat_member WHERE thread_id = ? AND user_id = ?"));
+		pstmt_del->setInt64(1, thread_id);
+		pstmt_del->setInt64(2, target_uid);
+		int affected = pstmt_del->executeUpdate();
+		if (affected <= 0) {
+			conn->rollback();
+			return false;
+		}
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_rem(
+			conn->prepareStatement("SELECT user_id FROM group_chat_member WHERE thread_id = ?"));
+		pstmt_rem->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_rem(pstmt_rem->executeQuery());
+		while (res_rem->next()) {
+			remain_member_uids.push_back(res_rem->getInt("user_id"));
+		}
+
+		conn->commit();
+		err_code = ErrorCodes::Success;
+		return true;
+	}
+	catch (sql::SQLException& e) {
+		conn->rollback();
+		LLOG_ERROR << "SQLException in KickGroupMember: " << e.what() << std::endl;
+		return false;
+	}
+}
+
+bool MysqlDao::DissolveGroup(int thread_id, int owner_uid, std::string& group_name,
+	std::vector<int>& member_uids, int& err_code)
+{
+	err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (thread_id <= 0 || owner_uid <= 0) {
+		return false;
+	}
+	auto con = pool_->getConnection();
+	if (!con) {
+		return false;
+	}
+	Defer defer([this, &con]() {
+		pool_->returnConnection(std::move(con));
+		});
+	auto& conn = con->_con;
+
+	try {
+		conn->setAutoCommit(false);
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_gc(
+			conn->prepareStatement("SELECT owner_id, group_name FROM group_chat WHERE thread_id = ? FOR UPDATE"));
+		pstmt_gc->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_gc(pstmt_gc->executeQuery());
+		if (!res_gc->next()) {
+			conn->rollback();
+			return false;
+		}
+		int real_owner = res_gc->getInt("owner_id");
+		group_name = res_gc->getString("group_name");
+		if (real_owner != owner_uid) {
+			err_code = ErrorCodes::GROUP_PERM_DENIED;
+			conn->rollback();
+			return false;
+		}
+
+		// 先收集全部成员 uid，提交后再给在线成员推送解散通知
+		std::unique_ptr<sql::PreparedStatement> pstmt_m(
+			conn->prepareStatement("SELECT user_id FROM group_chat_member WHERE thread_id = ?"));
+		pstmt_m->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_m(pstmt_m->executeQuery());
+		while (res_m->next()) {
+			member_uids.push_back(res_m->getInt("user_id"));
+		}
+
+		// 彻底清空群聊记录、成员关系、群信息与会话记录
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE d FROM chat_message_deleted d "
+				"JOIN chat_message m ON d.message_id = m.message_id "
+				"WHERE m.thread_id = ?"));
+			p->setInt64(1, thread_id);
+			p->executeUpdate();
+		}
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM chat_message WHERE thread_id = ?"));
+			p->setInt64(1, thread_id);
+			p->executeUpdate();
+		}
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM group_chat_member WHERE thread_id = ?"));
+			p->setInt64(1, thread_id);
+			p->executeUpdate();
+		}
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM group_chat WHERE thread_id = ?"));
+			p->setInt64(1, thread_id);
+			p->executeUpdate();
+		}
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM chat_thread WHERE id = ?"));
+			p->setInt64(1, thread_id);
+			p->executeUpdate();
+		}
+
+		conn->commit();
+		err_code = ErrorCodes::Success;
+		return true;
+	}
+	catch (sql::SQLException& e) {
+		conn->rollback();
+		LLOG_ERROR << "SQLException in DissolveGroup: " << e.what() << std::endl;
+		return false;
+	}
+}
+
+bool MysqlDao::QuitGroup(int thread_id, int uid, std::string& group_name,
+	std::vector<int>& remain_member_uids, int& err_code)
+{
+	err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (thread_id <= 0 || uid <= 0) {
+		return false;
+	}
+	auto con = pool_->getConnection();
+	if (!con) {
+		return false;
+	}
+	Defer defer([this, &con]() {
+		pool_->returnConnection(std::move(con));
+		});
+	auto& conn = con->_con;
+
+	try {
+		conn->setAutoCommit(false);
+		Defer restore_autocommit([&conn]() {
+			try { conn->setAutoCommit(true); } catch (...) {}
+		});
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_gc(
+			conn->prepareStatement("SELECT owner_id, group_name FROM group_chat WHERE thread_id = ? FOR UPDATE"));
+		pstmt_gc->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_gc(pstmt_gc->executeQuery());
+		if (!res_gc->next()) {
+			conn->rollback();
+			return false;
+		}
+		int real_owner = res_gc->getInt("owner_id");
+		group_name = res_gc->getString("group_name");
+		// 群主不能直接退群，只能解散群聊
+		if (real_owner == uid) {
+			err_code = ErrorCodes::GROUP_PERM_DENIED;
+			conn->rollback();
+			return false;
+		}
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_del(
+			conn->prepareStatement("DELETE FROM group_chat_member WHERE thread_id = ? AND user_id = ?"));
+		pstmt_del->setInt64(1, thread_id);
+		pstmt_del->setInt64(2, uid);
+		int affected = pstmt_del->executeUpdate();
+		if (affected <= 0) {
+			err_code = ErrorCodes::GROUP_PERM_DENIED;
+			conn->rollback();
+			return false;
+		}
+
+		std::unique_ptr<sql::PreparedStatement> pstmt_rem(
+			conn->prepareStatement("SELECT user_id FROM group_chat_member WHERE thread_id = ?"));
+		pstmt_rem->setInt64(1, thread_id);
+		std::unique_ptr<sql::ResultSet> res_rem(pstmt_rem->executeQuery());
+		while (res_rem->next()) {
+			remain_member_uids.push_back(res_rem->getInt("user_id"));
+		}
+
+		conn->commit();
+		err_code = ErrorCodes::Success;
+		return true;
+	}
+	catch (sql::SQLException& e) {
+		try { conn->rollback(); } catch (...) {}
+		LLOG_ERROR << "SQLException in QuitGroup: " << e.what() << std::endl;
+		return false;
+	}
+}
+
 // 按 thread_id 分页拉历史消息：message_id > lastId 正序翻页，多取一条判断 load_more
 std::shared_ptr<PageResult> MysqlDao::LoadChatMsg(int thread_id, int last_message_id,
 	int page_size, int uid)
@@ -941,8 +1211,8 @@ bool MysqlDao::UpdateFriendRemark(int self_id, int friend_id, const std::string&
 	}
 }
 
-// 删除好友：只删自己这一侧的 friend 行（对方好友列表保留）
-bool MysqlDao::DeleteFriendOneSide(int self_id, int friend_id)
+// 双向删除好友并彻底清空双方私聊聊天记录与会话（删除即消失，重登不保留）
+bool MysqlDao::DeleteFriendBothSides(int self_id, int friend_id)
 {
 	auto con = pool_->getConnection();
 	if (!con) {
@@ -953,17 +1223,82 @@ bool MysqlDao::DeleteFriendOneSide(int self_id, int friend_id)
 		});
 	auto& conn = con->_con;
 
+	int uid1 = std::min(self_id, friend_id);
+	int uid2 = std::max(self_id, friend_id);
+
 	try {
-		const std::string sql = "DELETE FROM friend WHERE self_id = ? AND friend_id = ?";
-		std::unique_ptr<sql::PreparedStatement> pstmt(conn->prepareStatement(sql));
-		pstmt->setInt(1, self_id);
-		pstmt->setInt(2, friend_id);
-		pstmt->executeUpdate();
-		// 幂等：重复删除/好友本来就不存在也当成功，客户端可以正常清理残留会话
+		conn->setAutoCommit(false);
+
+		// 1. 双向删除 friend 关系
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM friend WHERE (self_id = ? AND friend_id = ?) OR (self_id = ? AND friend_id = ?)"));
+			p->setInt(1, self_id);
+			p->setInt(2, friend_id);
+			p->setInt(3, friend_id);
+			p->setInt(4, self_id);
+			p->executeUpdate();
+		}
+
+		// 2. 清理双方历史好友申请记录，方便以后重新互相添加
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"DELETE FROM friend_apply WHERE (from_uid = ? AND to_uid = ?) OR (from_uid = ? AND to_uid = ?)"));
+			p->setInt(1, self_id);
+			p->setInt(2, friend_id);
+			p->setInt(3, friend_id);
+			p->setInt(4, self_id);
+			p->executeUpdate();
+		}
+
+		// 3. 查私聊 thread_id，彻底删除聊天记录与会话
+		int64_t thread_id = 0;
+		{
+			std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+				"SELECT thread_id FROM private_chat WHERE user1_id = ? AND user2_id = ? FOR UPDATE"));
+			p->setInt64(1, uid1);
+			p->setInt64(2, uid2);
+			std::unique_ptr<sql::ResultSet> res(p->executeQuery());
+			if (res->next()) {
+				thread_id = res->getInt64("thread_id");
+			}
+		}
+
+		if (thread_id > 0) {
+			{
+				std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+					"DELETE d FROM chat_message_deleted d "
+					"JOIN chat_message m ON d.message_id = m.message_id "
+					"WHERE m.thread_id = ?"));
+				p->setInt64(1, thread_id);
+				p->executeUpdate();
+			}
+			{
+				std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+					"DELETE FROM chat_message WHERE thread_id = ?"));
+				p->setInt64(1, thread_id);
+				p->executeUpdate();
+			}
+			{
+				std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+					"DELETE FROM private_chat WHERE thread_id = ?"));
+				p->setInt64(1, thread_id);
+				p->executeUpdate();
+			}
+			{
+				std::unique_ptr<sql::PreparedStatement> p(conn->prepareStatement(
+					"DELETE FROM chat_thread WHERE id = ?"));
+				p->setInt64(1, thread_id);
+				p->executeUpdate();
+			}
+		}
+
+		conn->commit();
 		return true;
 	}
 	catch (sql::SQLException& e) {
-		LLOG_ERROR << "SQLException in DeleteFriendOneSide: " << e.what() << std::endl;
+		conn->rollback();
+		LLOG_ERROR << "SQLException in DeleteFriendBothSides: " << e.what() << std::endl;
 		return false;
 	}
 }

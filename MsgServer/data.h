@@ -32,7 +32,7 @@ struct ApplyInfo {//好友申请信息
 	int _status;
 };
 
-//聊天线程信息（对应 chat_thread + private_chat 两张表的一条查询结果）
+//聊天线程信息（对应 chat_thread + private_chat / group_chat 的一条查询结果）
 struct ChatThreadInfo {
 	int _thread_id;
 	std::string _type;     // "private" or "group"
@@ -40,6 +40,14 @@ struct ChatThreadInfo {
 	int _user2_id;    //私聊时对应 private_chat.user2_id，群聊时设为 0
 	std::string _group_name;  //群聊时对应 group_chat.group_name（私聊为空）——1026 回包带给客户端建群条目
 	int _member_count = 0;    //群聊成员数（私聊为 0）——客户端条目显示"群名(N)"用
+	int _owner_id = 0;        //群聊时的群主 uid（私聊为 0）
+};
+
+struct GroupMemberInfo {
+	int uid = 0;
+	std::string name;
+	std::string nick;
+	std::string icon;
 };
 
 //一条聊天消息（对应 chat_message 表）

@@ -134,10 +134,19 @@ void LogicSystem::RegisterCallBacks() {
 	// 1020 修改个人资料
 	_fun_callbacks[ID_UPDATE_USER_INFO_REQ] = std::bind(&LogicSystem::UpdateUserInfo, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
-	// 1063 好友备注 / 1065 删除好友（单侧）
+	// 1063 好友备注 / 1065 双向删除好友
 	_fun_callbacks[ID_SET_FRIEND_REMARK_REQ] = std::bind(&LogicSystem::SetFriendRemark, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 	_fun_callbacks[ID_DELETE_FRIEND_REQ] = std::bind(&LogicSystem::DeleteFriend, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+	// 1068 拉群成员 / 1070 群主踢人 / 1073 群主解散群聊 / 1077 非群主退出群聊
+	_fun_callbacks[ID_GET_GROUP_MEMBERS_REQ] = std::bind(&LogicSystem::GetGroupMembersHandler, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+	_fun_callbacks[ID_KICK_GROUP_MEMBER_REQ] = std::bind(&LogicSystem::KickGroupMemberHandler, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+	_fun_callbacks[ID_DISSOLVE_GROUP_REQ] = std::bind(&LogicSystem::DissolveGroupHandler, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+	_fun_callbacks[ID_QUIT_GROUP_REQ] = std::bind(&LogicSystem::QuitGroupHandler, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 }
 bool LogicSystem::GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo>& userinfo)
@@ -422,6 +431,8 @@ void LogicSystem::GetUserThreadsHandler(std::shared_ptr<CSession> session,
 		thread_value["group_name"] = thread->_group_name;
 		//群聊带成员数（条目显示"群名(N)"；私聊为 0）
 		thread_value["member_count"] = thread->_member_count;
+		//群聊带群主 uid（私聊为 0）
+		thread_value["owner_id"] = thread->_owner_id;
 		rtvalue["threads"].append(thread_value);
 	}
 }
@@ -897,6 +908,17 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, const short
 		chat_datas.push_back(chat_msg);
 	}
 
+	// 群聊先校验发送者仍在群内，防止被踢或群已解散后仍写入残留消息
+	std::vector<int> group_members;
+	if (form_type == int(ChatFormType::GROUP)) {
+		if (!MysqlMgr::GetInstance()->GetGroupMembers(thread_id, group_members) ||
+			std::find(group_members.begin(), group_members.end(), uid) == group_members.end()) {
+			rtvalue["error"] = ErrorCodes::GROUP_PERM_DENIED;
+			session->Send(rtvalue.toStyledString(), ID_TEXT_CHAT_MSG_RSP);
+			return;
+		}
+	}
+
 	//插入数据库（回填自增 message_id，客户端靠 unique_id 匹配回执）
 	MysqlMgr::GetInstance()->AddChatMsg(chat_datas);
 
@@ -1124,8 +1146,7 @@ void LogicSystem::SetFriendRemark(std::shared_ptr<CSession> session,
 	rtvalue["error"] = ok ? ErrorCodes::Success : ErrorCodes::UPDATE_FRIEND_FAILED;
 }
 
-// 1065 删除好友（单侧）：请求 {friend_uid}。
-// 只删自己这一侧的 friend 行，对方好友列表和历史消息都不受影响
+// 1065 删除好友（双向删除 + 彻底清空聊天记录 + 实时通知对方）：请求 {friend_uid}
 void LogicSystem::DeleteFriend(std::shared_ptr<CSession> session,
 	const short& msg_id, const string& msg_data)
 {
@@ -1153,8 +1174,17 @@ void LogicSystem::DeleteFriend(std::shared_ptr<CSession> session,
 		return;
 	}
 
-	bool ok = MysqlMgr::GetInstance()->DeleteFriendOneSide(uid, friend_uid);
+	bool ok = MysqlMgr::GetInstance()->DeleteFriendBothSides(uid, friend_uid);
 	rtvalue["error"] = ok ? ErrorCodes::Success : ErrorCodes::DELETE_FRIEND_FAILED;
+	if (!ok) {
+		return;
+	}
+
+	// 实时通知对方：把发起删除方 uid 推过去，对方客户端立即同步移除好友和聊天记录
+	Json::Value notify;
+	notify["error"] = ErrorCodes::Success;
+	notify["friend_uid"] = uid;
+	PushNotifyToUser(friend_uid, ID_NOTIFY_DELETE_FRIEND_REQ, notify.toStyledString());
 }
 
 // 1035 图片聊天消息：与文本消息"先入库再转发"不同，图片消息只入库+回包，
@@ -1231,28 +1261,61 @@ void LogicSystem::DealChatImgMsg(std::shared_ptr<CSession> session, const short&
 		});
 }
 
-// 1055 建群：发起人选好友成群。
-// 建群即生效（成员进 group_chat_member 表）——受邀请成员不实时收到通知，
-// 下次登录 1025 拉会话列表时自然看到群聊（与老师教程的离线处理水平一致）
+// 统一实时通知投递：在线且在本节点直接写 session，在其他节点走 gRPC ForwardNotify
+void LogicSystem::PushNotifyToUser(int to_uid, short msg_id, const std::string& payload)
+{
+	if (to_uid <= 0) {
+		return;
+	}
+	auto to_ip_key = USERIPPREFIX + std::to_string(to_uid);
+	std::string to_ip_value;
+	if (!RedisMgr::GetInstance()->Get(to_ip_key, to_ip_value) || to_ip_value.empty()) {
+		return;
+	}
+	auto self_name = ConfigMgr::Inst()["SelfServer"]["Name"];
+	if (to_ip_value == self_name) {
+		auto peer_session = UserMgr::GetInstance()->GetSession(to_uid);
+		if (peer_session) {
+			peer_session->Send(payload, msg_id);
+		}
+		return;
+	}
+	ChatGrpcClient::GetInstance()->ForwardNotify(to_ip_value, to_uid, msg_id, payload);
+}
+
+// 1055 建群：发起人自动为群主（owner_id = uid），建群成功后实时推送 1067 给所有受邀在线成员
 void LogicSystem::DealCreateGroup(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data)
 {
 	Json::Reader reader;
 	Json::Value root;
 	reader.parse(msg_data, root);
 
-	auto uid = root["uid"].asInt();
+	int uid = session->GetUserId();
+	if (uid <= 0) {
+		uid = root["uid"].asInt();
+	}
 	auto name = root["name"].asString();
 
 	Json::Value rtvalue;
 	rtvalue["error"] = ErrorCodes::Success;
+	Defer defer([this, &rtvalue, session]() {
+		std::string return_str = rtvalue.toStyledString();
+		session->Send(return_str, ID_CREATE_GROUP_RSP);
+		});
 
-	// 受邀成员列表
+	// 受邀成员列表（去重、排除发起人自己与 AI 助手）
 	std::vector<int> member_uids;
 	for (const auto& v : root["member_uids"]) {
-		member_uids.push_back(v.asInt());
+		int m_uid = v.asInt();
+		if (m_uid <= 0 || m_uid == uid || m_uid == AI_BOT_UID) {
+			continue;
+		}
+		if (std::find(member_uids.begin(), member_uids.end(), m_uid) == member_uids.end()) {
+			member_uids.push_back(m_uid);
+		}
 	}
-	// 群至少要有发起人之外的一个成员
-	if (member_uids.empty()) {
+	// 群至少要有发起人之外的一个真实成员
+	if (uid <= 0 || name.empty() || member_uids.empty()) {
 		rtvalue["error"] = ErrorCodes::CREATE_CHAT_FAILED;
 		return;
 	}
@@ -1266,15 +1329,225 @@ void LogicSystem::DealCreateGroup(std::shared_ptr<CSession> session, const short
 
 	rtvalue["thread_id"] = thread_id;
 	rtvalue["name"] = name;
+	rtvalue["owner_id"] = uid;
 	//回传全部成员（含发起人），客户端可显示"共 N 人"
+	rtvalue["member_uids"].append(uid);
 	for (auto m_uid : member_uids) {
 		rtvalue["member_uids"].append(m_uid);
 	}
-	rtvalue["member_uids"].append(uid);
 
+	// 实时推送 1067 给所有受邀在线成员（含跨节点）
+	std::string notify_str = rtvalue.toStyledString();
+	for (auto m_uid : member_uids) {
+		PushNotifyToUser(m_uid, ID_NOTIFY_CREATE_GROUP_REQ, notify_str);
+	}
+}
+
+// 1068 拉取群成员列表：请求 {thread_id}，回 1069 {error, thread_id, owner_id, group_name, members:[...]}
+void LogicSystem::GetGroupMembersHandler(std::shared_ptr<CSession> session,
+	const short& msg_id, const string& msg_data)
+{
+	Json::Reader reader;
+	Json::Value root;
+	reader.parse(msg_data, root);
+	int thread_id = root["thread_id"].asInt();
+	int uid = session->GetUserId();
+
+	Json::Value rtvalue;
+	rtvalue["thread_id"] = thread_id;
 	Defer defer([this, &rtvalue, session]() {
-		std::string return_str = rtvalue.toStyledString();
-		session->Send(return_str, ID_CREATE_GROUP_RSP);
+		session->Send(rtvalue.toStyledString(), ID_GET_GROUP_MEMBERS_RSP);
 		});
+
+	if (uid <= 0 || thread_id <= 0) {
+		rtvalue["error"] = ErrorCodes::Error_Json;
+		return;
+	}
+
+	int owner_id = 0;
+	std::string group_name;
+	std::vector<GroupMemberInfo> members;
+	if (!MysqlMgr::GetInstance()->GetGroupDetail(thread_id, owner_id, group_name, members)) {
+		rtvalue["error"] = ErrorCodes::GROUP_OP_FAILED;
+		return;
+	}
+
+	// 校验请求者确实在群内
+	bool in_group = false;
+	for (const auto& m : members) {
+		if (m.uid == uid) {
+			in_group = true;
+			break;
+		}
+	}
+	if (!in_group) {
+		rtvalue["error"] = ErrorCodes::GROUP_PERM_DENIED;
+		return;
+	}
+
+	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["owner_id"] = owner_id;
+	rtvalue["group_name"] = group_name;
+	for (const auto& m : members) {
+		Json::Value item;
+		item["uid"] = m.uid;
+		item["name"] = m.name;
+		item["nick"] = m.nick;
+		item["icon"] = m.icon;
+		rtvalue["members"].append(item);
+	}
+}
+
+// 1070 群主踢人：请求 {thread_id, target_uid}，回 1071，并实时推送 1072 给被踢者与群内在线成员
+void LogicSystem::KickGroupMemberHandler(std::shared_ptr<CSession> session,
+	const short& msg_id, const string& msg_data)
+{
+	Json::Reader reader;
+	Json::Value root;
+	reader.parse(msg_data, root);
+	int thread_id = root["thread_id"].asInt();
+	int target_uid = root["target_uid"].asInt();
+	int uid = session->GetUserId();
+
+	Json::Value rtvalue;
+	rtvalue["thread_id"] = thread_id;
+	rtvalue["target_uid"] = target_uid;
+	Defer defer([this, &rtvalue, session]() {
+		session->Send(rtvalue.toStyledString(), ID_KICK_GROUP_MEMBER_RSP);
+		});
+
+	if (uid <= 0 || thread_id <= 0 || target_uid <= 0 || target_uid == uid) {
+		rtvalue["error"] = ErrorCodes::Error_Json;
+		return;
+	}
+
+	std::string group_name;
+	std::vector<int> remain_members;
+	int err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (!MysqlMgr::GetInstance()->KickGroupMember(thread_id, uid, target_uid, group_name, remain_members, err_code)) {
+		rtvalue["error"] = err_code;
+		return;
+	}
+
+	int new_count = static_cast<int>(remain_members.size());
+	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["group_name"] = group_name;
+	rtvalue["member_count"] = new_count;
+
+	Json::Value notify;
+	notify["error"] = ErrorCodes::Success;
+	notify["thread_id"] = thread_id;
+	notify["target_uid"] = target_uid;
+	notify["operator_uid"] = uid;
+	notify["group_name"] = group_name;
+	notify["member_count"] = new_count;
+	std::string notify_str = notify.toStyledString();
+
+	// 通知被踢的人
+	PushNotifyToUser(target_uid, ID_NOTIFY_KICK_GROUP_MEMBER_REQ, notify_str);
+	// 通知群内其余在线成员（刷新人数）
+	for (int m_uid : remain_members) {
+		if (m_uid == uid) {
+			continue;
+		}
+		PushNotifyToUser(m_uid, ID_NOTIFY_KICK_GROUP_MEMBER_REQ, notify_str);
+	}
+}
+
+// 1073 群主解散群聊：请求 {thread_id}，回 1074，并彻底清空聊天记录且实时推送 1075 给所有成员
+void LogicSystem::DissolveGroupHandler(std::shared_ptr<CSession> session,
+	const short& msg_id, const string& msg_data)
+{
+	Json::Reader reader;
+	Json::Value root;
+	reader.parse(msg_data, root);
+	int thread_id = root["thread_id"].asInt();
+	int uid = session->GetUserId();
+
+	Json::Value rtvalue;
+	rtvalue["thread_id"] = thread_id;
+	Defer defer([this, &rtvalue, session]() {
+		session->Send(rtvalue.toStyledString(), ID_DISSOLVE_GROUP_RSP);
+		});
+
+	if (uid <= 0 || thread_id <= 0) {
+		rtvalue["error"] = ErrorCodes::Error_Json;
+		return;
+	}
+
+	std::string group_name;
+	std::vector<int> members;
+	int err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (!MysqlMgr::GetInstance()->DissolveGroup(thread_id, uid, group_name, members, err_code)) {
+		rtvalue["error"] = err_code;
+		return;
+	}
+
+	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["group_name"] = group_name;
+
+	Json::Value notify;
+	notify["error"] = ErrorCodes::Success;
+	notify["thread_id"] = thread_id;
+	notify["owner_id"] = uid;
+	notify["group_name"] = group_name;
+	std::string notify_str = notify.toStyledString();
+
+	for (int m_uid : members) {
+		if (m_uid == uid) {
+			continue;
+		}
+		PushNotifyToUser(m_uid, ID_NOTIFY_DISSOLVE_GROUP_REQ, notify_str);
+	}
+}
+
+// 1077 非群主主动退出群聊：请求 {thread_id}，回 1078，并推送 1079 给群内其余在线成员刷新人数
+void LogicSystem::QuitGroupHandler(std::shared_ptr<CSession> session,
+	const short& msg_id, const string& msg_data)
+{
+	Json::Reader reader;
+	Json::Value root;
+	reader.parse(msg_data, root);
+	int thread_id = root["thread_id"].asInt();
+	int uid = session->GetUserId();
+
+	Json::Value rtvalue;
+	rtvalue["thread_id"] = thread_id;
+	Defer defer([this, &rtvalue, session]() {
+		session->Send(rtvalue.toStyledString(), ID_QUIT_GROUP_RSP);
+		});
+
+	if (uid <= 0 || thread_id <= 0) {
+		rtvalue["error"] = ErrorCodes::Error_Json;
+		return;
+	}
+
+	std::string group_name;
+	std::vector<int> remain_members;
+	int err_code = ErrorCodes::GROUP_OP_FAILED;
+	if (!MysqlMgr::GetInstance()->QuitGroup(thread_id, uid, group_name, remain_members, err_code)) {
+		rtvalue["error"] = err_code;
+		return;
+	}
+
+	int new_count = static_cast<int>(remain_members.size());
+	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["group_name"] = group_name;
+	rtvalue["member_count"] = new_count;
+
+	Json::Value notify;
+	notify["error"] = ErrorCodes::Success;
+	notify["thread_id"] = thread_id;
+	notify["uid"] = uid;
+	notify["group_name"] = group_name;
+	notify["member_count"] = new_count;
+	std::string notify_str = notify.toStyledString();
+
+	for (int m_uid : remain_members) {
+		if (m_uid == uid) {
+			continue;
+		}
+		PushNotifyToUser(m_uid, ID_NOTIFY_QUIT_GROUP_REQ, notify_str);
+	}
 }
 

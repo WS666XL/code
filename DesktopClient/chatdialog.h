@@ -96,7 +96,14 @@ public slots:
     void slot_chat_img_rsp(int thread_id, std::shared_ptr<ImgChatData> chat_data);
     void slot_img_chat_msg(std::shared_ptr<ImgChatData> imgchat);
     //day41 群聊：1056 建群回包（发起人本地建群条目并跳转）
-    void slot_create_group_rsp(bool success, int thread_id, QString name, int member_count);
+    void slot_create_group_rsp(bool success, int thread_id, QString name, int member_count, int owner_id);
+    //1067 建群实时推送（受邀在线成员立即看到群聊）
+    void slot_notify_create_group(int thread_id, QString name, int member_count, int owner_id);
+private:
+    void AddOrSelectGroupThread(int thread_id, const QString& name, int member_count, int owner_id, bool jump_to_chat);
+    void RemoveGroupLocally(int thread_id);
+    void RemoveFriendAndChatLocally(int friend_uid);
+public slots:
     //1026 回包：建会话数据和列表条目，没拉完就继续发 1025，拉完开始加载消息
     void slot_load_chat_thread(bool load_more, int last_thread_id,
         std::vector<std::shared_ptr<ChatThreadInfo>> chat_threads);

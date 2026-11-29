@@ -52,9 +52,14 @@ public:
     void DeleteChatMsg(int message_id);
     // 修改个人资料（1020）：只改昵称/描述
     void UpdateUserInfo(const QString& nick, const QString& desc);
-    // 设置好友备注（1063）/ 删除好友（1065）
+    // 设置好友备注（1063）/ 双向删除好友（1065）
     void SetFriendRemark(int friend_uid, const QString& remark);
     void DeleteFriend(int friend_uid);
+    // 群聊管理：拉取成员（1068）/ 群主踢人（1070）/ 群主解散群（1073）/ 非群主退群（1077）
+    void RequestGroupMembers(int thread_id);
+    void KickGroupMember(int thread_id, int target_uid);
+    void DissolveGroup(int thread_id);
+    void QuitGroup(int thread_id);
 
 signals:
     void sig_con_success(bool bsuccess);        // 连接结果（true 成功 / false 失败）
@@ -91,8 +96,25 @@ signals:
     // 1028 创建私聊回包：拿到 thread_id 后界面才能建会话条目
     void sig_create_private_chat(int uid, int other_id, int thread_id);
 
-    // day41 群聊：1056 建群回包（success/thread_id/群名/成员数）
-    void sig_create_group_rsp(bool success, int thread_id, QString name, int member_count);
+    // day41 群聊：1056 建群回包（success/thread_id/群名/成员数/群主uid）
+    void sig_create_group_rsp(bool success, int thread_id, QString name, int member_count, int owner_id);
+    // 1067 建群实时推送（在线成员立即看到新群）
+    void sig_notify_create_group(int thread_id, QString name, int member_count, int owner_id);
+    // 1069 群成员列表回包
+    void sig_group_members_rsp(int error, int thread_id, int owner_id, QString group_name,
+                               std::vector<GroupMemberInfo> members);
+    // 1071 群主踢人回包 / 1072 踢人实时推送
+    void sig_kick_group_member_rsp(int error, int thread_id, int target_uid, int member_count);
+    void sig_notify_kick_group_member(int thread_id, int target_uid, int operator_uid,
+                                      QString group_name, int member_count);
+    // 1074 群主解散群回包 / 1075 解散实时推送
+    void sig_dissolve_group_rsp(int error, int thread_id, QString group_name);
+    void sig_notify_dissolve_group(int thread_id, int owner_id, QString group_name);
+    // 1078 非群主退群回包 / 1079 成员退群实时推送
+    void sig_quit_group_rsp(int error, int thread_id, QString group_name);
+    void sig_notify_quit_group(int thread_id, int uid, QString group_name, int member_count);
+    // 1076 双向删除好友实时推送
+    void sig_notify_delete_friend(int friend_uid);
 
     // 1030 历史消息回包：thread_id + 翻页游标 + 消息列表（基类指针，兼容后续图片消息）
     void sig_load_chat_msg(int thread_id, int message_id, bool load_more,

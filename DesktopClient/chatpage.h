@@ -71,8 +71,10 @@ private:
     QString DisplayNameForUid(int uid);
     //按消息日期在聊天页插入"今天/昨天/更早日期"分隔条
     void MaybeAppendDateSeparator(const QString& chat_time);
-    //聊天页标题右侧"..."菜单：好友备注 / 删除好友
+    //聊天页标题右侧"..."菜单：私聊（备注/删除）与群聊（成员管理/踢人/解散）
     void ShowFriendMenu();
+    void ShowGroupMembersDialog(int thread_id, int owner_id, const QString& group_name,
+                                const std::vector<GroupMemberInfo>& members);
     //右键气泡弹"删除"菜单：msg 用于删缓存、发 1061 服务端标记
     void AttachDeleteMenu(QWidget* bubble, std::shared_ptr<ChatDataBase> msg);
     //删除单条消息：先从页面/本地缓存移除，再发 1061 落服务端删除标记
@@ -109,6 +111,8 @@ private:
     int _local_msg_id = 0;
     //正在等待 AI 回复的会话 id（0 表示空闲）
     int _ai_pending_thread_id = 0;
+    //正在等待拉取群成员的会话 id（0 表示未请求）
+    int _pending_group_members_thread_id = 0;
 };
 
 #endif // CHATPAGE_H

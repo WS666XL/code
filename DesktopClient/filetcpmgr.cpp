@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 #include <QSettings>
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include "usermgr.h"
 
 FileTcpMgr::~FileTcpMgr()
@@ -479,19 +480,22 @@ void FileTcpMgr::initHandlers()
         int seq = jsonObj["seq"].toInt();
 
         auto ctx_iter = _downloading.find(ctx_key);
+        const QString write_path = (ctx_iter != _downloading.end() && !ctx_iter->tmp_path.isEmpty())
+            ? ctx_iter->tmp_path
+            : (ctx_key + ".tmp");
         if (err != ErrorCodes::SUCCESS) {
             // 常见错误：1012 文件不存在、1017 序号接不上（服务器进度丢了/对不上）、
             // 1010/1011 登录态失效
             LLOG_DEBUG << "FileTcpMgr download failed, err is" << err
                      << "name is" << name << "seq" << seq;
 
-            // 断点续传失败回退：聊天图片/文件（唯一文件名）本地 .tmp 还有半截，
-            // 但服务器进度已过期/序号接不上——删掉 .tmp 从第 1 块重下一次，
-            // 只重试一次，避免「续传失败→重下→再失败」死循环
+            // 断点续传失败回退（以及 1017 序号失配兜底）：
+            // 删掉本地 .tmp 从第 1 块重下一次，只重试一次，避免死循环
             if (ctx_iter != _downloading.end() && seq > 1
-                && ctx_iter->resume_allowed && !ctx_iter->resume_tried) {
-                LLOG_DEBUG << "FileTcpMgr download resume failed, restart from 1:" << name;
-                QFile::remove(ctx_iter->client_path + ".tmp");
+                && !ctx_iter->resume_tried
+                && (ctx_iter->resume_allowed || err == 1017)) {
+                LLOG_DEBUG << "FileTcpMgr download failed mid-way, restart from 1:" << name;
+                QFile::remove(write_path);
                 ctx_iter->next_seq = 1;
                 ctx_iter->in_flight = true;
                 ctx_iter->resume_tried = true;
@@ -500,6 +504,9 @@ void FileTcpMgr::initHandlers()
             }
 
             if (ctx_iter != _downloading.end()) {
+                if (!ctx_iter->resume_allowed) {
+                    QFile::remove(write_path);
+                }
                 _downloading.erase(ctx_iter);
             }
             //通知界面恢复可重试状态（文件卡片状态会卡在"下载中"，图片气泡占位不变）
@@ -520,11 +527,9 @@ void FileTcpMgr::initHandlers()
         QByteArray decoded = QByteArray::fromBase64(
             jsonObj["data"].toString().toUtf8());
 
-        // 写入临时文件、收完最后一块再原子 rename 成正式文件：
-        // 同机多开客户端共享缓存目录，另一进程可能正在读这个文件——
-        // 直接覆盖写会让读方读到半截图（加载失败 → 再触发下载 → 死循环）。
+        // 写入临时文件、收完最后一块再替换成正式文件：
+        // 同机多开客户端共享缓存目录，头像下载使用带 PID 的独立 .tmp 避免互相踩踏。
         // 断点续传时 seq>1：.tmp 里已有前 seq-1 块，用追加模式接着写
-        QString write_path = ctx_iter->client_path + ".tmp";
         QIODevice::OpenMode mode = (seq == 1)
             ? QIODevice::WriteOnly
             : (QIODevice::WriteOnly | QIODevice::Append);
@@ -544,25 +549,31 @@ void FileTcpMgr::initHandlers()
         emit sig_chat_download_progress(name, current_size, total_size);
 
         if (is_last) {
-            // 聊天文件：临时文件是 UUID，最终要落到“下载/llfcchat/原始文件名”；
+            // 聊天文件：临时文件是 UUID，最终要落到“下载/qingxun/原始文件名”；
             // 图片/头像 final_path 为空，仍然就是原来的缓存路径
             QString target = ctx_iter->final_path.isEmpty()
                                  ? ctx_iter->client_path
                                  : ctx_iter->final_path;
             QDir().mkpath(QFileInfo(target).absolutePath());
-            QFile::remove(target);
-            bool moved = QFile::rename(write_path, target);
-            if (!moved) {
-                // AppData 和下载目录可能不在同一个文件系统，rename 会失败，
+            bool moved = false;
+            for (int attempt = 0; attempt < 3 && !moved; ++attempt) {
+                QFile::remove(target);
+                if (QFile::rename(write_path, target)) {
+                    moved = true;
+                    break;
+                }
+                // AppData 和下载目录可能不在同一个文件系统，或同机多开瞬时竞争：
                 // 退回“复制 + 删除临时文件”
                 if (QFile::copy(write_path, target)) {
                     QFile::remove(write_path);
                     moved = true;
+                    break;
                 }
             }
             if (!moved) {
                 LLOG_DEBUG << "FileTcpMgr download move failed:" << name
                          << "->" << target;
+                QFile::remove(write_path);
                 _downloading.erase(ctx_iter);
                 emit sig_download_failed(name);
                 return;
@@ -932,13 +943,17 @@ void FileTcpMgr::DownloadAvatar(const QString& iconFileName, int ownerUid)
     }
 
     // 头像不做断点续传：所有头像都叫 head.png，旧头像下载失败的半截 .tmp
-    // 和"换头像后的新内容"不是同一个文件，续上会拼出坏图。直接清掉从 1 重下
-    QFile::remove(client_path + ".tmp");
+    // 和"换头像后的新内容"不是同一个文件，续上会拼出坏图。
+    // 同时带上当前进程 PID，避免同机多开多个客户端并发下载同一人头像时互相删写 .tmp
+    const QString tmp_path = client_path + "."
+        + QString::number(QCoreApplication::applicationPid()) + ".tmp";
+    QFile::remove(tmp_path);
 
     DownloadCtx ctx;
     ctx.owner_uid = ownerUid;
     ctx.name = iconFileName;
     ctx.client_path = client_path;
+    ctx.tmp_path = tmp_path;
     ctx.next_seq = 1;
     ctx.in_flight = true;
     ctx.resume_allowed = false;

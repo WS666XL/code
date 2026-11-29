@@ -592,6 +592,8 @@ void TcpMgr::initHandlers()
             cti->_group_name = value["group_name"].toString();
             //群聊成员数（条目显示"群名(N)"；私聊为 0）
             cti->_member_count = value["member_count"].toInt();
+            //群聊群主 uid（私聊为 0）
+            cti->_owner_id = value["owner_id"].toInt();
             chat_threads.push_back(cti);
         }
 
@@ -601,8 +603,7 @@ void TcpMgr::initHandlers()
         emit sig_load_chat_thread(load_more, next_last_id, chat_threads);
     });
 
-    //1056 建群回包：{error, thread_id, name, member_uids[]}。
-    //发起人收到后直接建群会话条目并跳转过去；受邀请成员下次登录 1025 自然看到
+    //1056 建群回包：{error, thread_id, name, owner_id, member_uids[]}
     _handlers.insert(ID_CREATE_GROUP_RSP, [this](ReqId id, int len, QByteArray data) {
         Q_UNUSED(len);
         LLOG_DEBUG << "handle id is " << id << " data is " << data;
@@ -615,14 +616,163 @@ void TcpMgr::initHandlers()
         int err = jsonObj["error"].toInt();
         if (err != ErrorCodes::SUCCESS) {
             LLOG_DEBUG << "create group rsp error is " << err;
-            emit sig_create_group_rsp(false, 0, QString(), 0);
+            emit sig_create_group_rsp(false, 0, QString(), 0, 0);
             return;
         }
 
         auto thread_id = jsonObj["thread_id"].toInt();
         auto name = jsonObj["name"].toString();
         auto member_count = jsonObj["member_uids"].toArray().size();
-        emit sig_create_group_rsp(true, thread_id, name, member_count);
+        auto owner_id = jsonObj["owner_id"].toInt();
+        emit sig_create_group_rsp(true, thread_id, name, member_count, owner_id);
+    });
+
+    //1067 建群实时推送：{error, thread_id, name, owner_id, member_uids[]}
+    _handlers.insert(ID_NOTIFY_CREATE_GROUP_REQ, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        LLOG_DEBUG << "handle id is " << id << " data is " << data;
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        if (jsonObj["error"].toInt() != ErrorCodes::SUCCESS) {
+            return;
+        }
+        auto thread_id = jsonObj["thread_id"].toInt();
+        auto name = jsonObj["name"].toString();
+        auto member_count = jsonObj["member_uids"].toArray().size();
+        auto owner_id = jsonObj["owner_id"].toInt();
+        emit sig_notify_create_group(thread_id, name, member_count, owner_id);
+    });
+
+    //1069 拉取群成员列表回包
+    _handlers.insert(ID_GET_GROUP_MEMBERS_RSP, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        int err = jsonObj["error"].toInt();
+        int thread_id = jsonObj["thread_id"].toInt();
+        int owner_id = jsonObj["owner_id"].toInt();
+        QString group_name = jsonObj["group_name"].toString();
+        std::vector<GroupMemberInfo> members;
+        for (const QJsonValue& v : jsonObj["members"].toArray()) {
+            QJsonObject obj = v.toObject();
+            GroupMemberInfo info;
+            info.uid = obj["uid"].toInt();
+            info.name = obj["name"].toString();
+            info.nick = obj["nick"].toString();
+            info.icon = obj["icon"].toString();
+            members.push_back(std::move(info));
+        }
+        emit sig_group_members_rsp(err, thread_id, owner_id, group_name, members);
+    });
+
+    //1071 群主踢人回包
+    _handlers.insert(ID_KICK_GROUP_MEMBER_RSP, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        emit sig_kick_group_member_rsp(
+            jsonObj["error"].toInt(),
+            jsonObj["thread_id"].toInt(),
+            jsonObj["target_uid"].toInt(),
+            jsonObj["member_count"].toInt());
+    });
+
+    //1072 群踢人实时推送
+    _handlers.insert(ID_NOTIFY_KICK_GROUP_MEMBER_REQ, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        if (jsonObj["error"].toInt() != ErrorCodes::SUCCESS) {
+            return;
+        }
+        emit sig_notify_kick_group_member(
+            jsonObj["thread_id"].toInt(),
+            jsonObj["target_uid"].toInt(),
+            jsonObj["operator_uid"].toInt(),
+            jsonObj["group_name"].toString(),
+            jsonObj["member_count"].toInt());
+    });
+
+    //1074 群主解散群聊回包
+    _handlers.insert(ID_DISSOLVE_GROUP_RSP, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        emit sig_dissolve_group_rsp(
+            jsonObj["error"].toInt(),
+            jsonObj["thread_id"].toInt(),
+            jsonObj["group_name"].toString());
+    });
+
+    //1075 群解散实时推送
+    _handlers.insert(ID_NOTIFY_DISSOLVE_GROUP_REQ, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        if (jsonObj["error"].toInt() != ErrorCodes::SUCCESS) {
+            return;
+        }
+        emit sig_notify_dissolve_group(
+            jsonObj["thread_id"].toInt(),
+            jsonObj["owner_id"].toInt(),
+            jsonObj["group_name"].toString());
+    });
+
+    //1078 非群主退出群聊回包
+    _handlers.insert(ID_QUIT_GROUP_RSP, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        emit sig_quit_group_rsp(
+            jsonObj["error"].toInt(),
+            jsonObj["thread_id"].toInt(),
+            jsonObj["group_name"].toString());
+    });
+
+    //1079 成员退群实时推送
+    _handlers.insert(ID_NOTIFY_QUIT_GROUP_REQ, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        if (jsonObj["error"].toInt() != ErrorCodes::SUCCESS) {
+            return;
+        }
+        emit sig_notify_quit_group(
+            jsonObj["thread_id"].toInt(),
+            jsonObj["uid"].toInt(),
+            jsonObj["group_name"].toString(),
+            jsonObj["member_count"].toInt());
     });
 
     //1057 头像变更通知：{error, uid}——uid 是换了头像的用户。
@@ -918,6 +1068,21 @@ void TcpMgr::initHandlers()
         emit sig_delete_friend_rsp(jsonObj["error"].toInt(),
             jsonObj["friend_uid"].toInt());
     });
+
+    // 1076 双向删除好友实时推送：{error, friend_uid}（被对方删除）
+    _handlers.insert(ID_NOTIFY_DELETE_FRIEND_REQ, [this](ReqId id, int len, QByteArray data) {
+        Q_UNUSED(len);
+        Q_UNUSED(id);
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data);
+        if (jsonDoc.isNull()) {
+            return;
+        }
+        QJsonObject jsonObj = jsonDoc.object();
+        if (jsonObj["error"].toInt() != ErrorCodes::SUCCESS) {
+            return;
+        }
+        emit sig_notify_delete_friend(jsonObj["friend_uid"].toInt());
+    });
 }
 
 // 主动关闭连接：emit 内部信号，由 slot_tcp_close 在对象所属线程里真正 close
@@ -962,7 +1127,7 @@ void TcpMgr::SetFriendRemark(int friend_uid, const QString& remark)
     emit sig_send_data(ID_SET_FRIEND_REMARK_REQ, doc.toJson(QJsonDocument::Compact));
 }
 
-// 删除好友（1065）：只删自己这一侧
+// 删除好友（1065）：双向删除并清空聊天记录
 void TcpMgr::DeleteFriend(int friend_uid)
 {
     if (friend_uid <= 0) {
@@ -972,6 +1137,52 @@ void TcpMgr::DeleteFriend(int friend_uid)
     jsonObj["friend_uid"] = friend_uid;
     QJsonDocument doc(jsonObj);
     emit sig_send_data(ID_DELETE_FRIEND_REQ, doc.toJson(QJsonDocument::Compact));
+}
+
+// 拉取群成员列表（1068）
+void TcpMgr::RequestGroupMembers(int thread_id)
+{
+    if (thread_id <= 0) {
+        return;
+    }
+    QJsonObject jsonObj;
+    jsonObj["thread_id"] = thread_id;
+    QJsonDocument doc(jsonObj);
+    emit sig_send_data(ID_GET_GROUP_MEMBERS_REQ, doc.toJson(QJsonDocument::Compact));
+}
+
+// 群主踢人（1070）
+void TcpMgr::KickGroupMember(int thread_id, int target_uid)
+{
+    if (thread_id <= 0 || target_uid <= 0) {
+        return;
+    }
+    QJsonObject jsonObj;
+    jsonObj["thread_id"] = thread_id;
+    jsonObj["target_uid"] = target_uid;
+    QJsonDocument doc(jsonObj);
+    emit sig_send_data(ID_KICK_GROUP_MEMBER_REQ, doc.toJson(QJsonDocument::Compact));
+}
+
+// 群主解散群聊（1073）
+void TcpMgr::DissolveGroup(int thread_id)
+{
+    if (thread_id <= 0) {
+        return;
+    }
+    QJsonObject jsonObj;
+    jsonObj["thread_id"] = thread_id;
+    QJsonDocument doc(jsonObj);
+    emit sig_send_data(ID_DISSOLVE_GROUP_REQ, doc.toJson(QJsonDocument::Compact));
+}
+
+void TcpMgr::QuitGroup(int thread_id)
+{
+    QJsonObject jsonObj;
+    jsonObj["uid"] = UserMgr::GetInstance()->GetUid();
+    jsonObj["thread_id"] = thread_id;
+    QJsonDocument doc(jsonObj);
+    emit sig_send_data(ID_QUIT_GROUP_REQ, doc.toJson(QJsonDocument::Compact));
 }
 
 // 关闭socket：外部调 CloseConnection() → 发 sig_close → 转到 slot_tcp_close
@@ -996,6 +1207,7 @@ void TcpMgr::registerMetaType() {
 
     qRegisterMetaType<std::vector<std::shared_ptr<TextChatData>>>("std::vector<std::shared_ptr<TextChatData>>");
     qRegisterMetaType<std::vector<std::shared_ptr<ChatThreadInfo>>>("std::vector<std::shared_ptr<ChatThreadInfo>>");
+    qRegisterMetaType<std::vector<GroupMemberInfo>>("std::vector<GroupMemberInfo>");
     qRegisterMetaType<std::shared_ptr<ChatThreadData>>("std::shared_ptr<ChatThreadData>");
     qRegisterMetaType<std::vector<std::shared_ptr<ChatDataBase>>>("std::vector<std::shared_ptr<ChatDataBase>>");
     qRegisterMetaType<ReqId>("ReqId");

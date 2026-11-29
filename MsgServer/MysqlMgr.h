@@ -35,6 +35,22 @@ public:
 	bool GetGroupMembers(int thread_id, std::vector<int>& member_uids) {
 		return _dao.GetGroupMembers(thread_id, member_uids);
 	}
+	bool GetGroupDetail(int thread_id, int& owner_id, std::string& group_name,
+		std::vector<GroupMemberInfo>& members) {
+		return _dao.GetGroupDetail(thread_id, owner_id, group_name, members);
+	}
+	bool KickGroupMember(int thread_id, int owner_uid, int target_uid,
+		std::string& group_name, std::vector<int>& remain_member_uids, int& err_code) {
+		return _dao.KickGroupMember(thread_id, owner_uid, target_uid, group_name, remain_member_uids, err_code);
+	}
+	bool DissolveGroup(int thread_id, int owner_uid, std::string& group_name,
+		std::vector<int>& member_uids, int& err_code) {
+		return _dao.DissolveGroup(thread_id, owner_uid, group_name, member_uids, err_code);
+	}
+	bool QuitGroup(int thread_id, int uid, std::string& group_name,
+		std::vector<int>& remain_member_uids, int& err_code) {
+		return _dao.QuitGroup(thread_id, uid, group_name, remain_member_uids, err_code);
+	}
 	std::shared_ptr<PageResult> LoadChatMsg(int threadId, int lastId, int pageSize, int uid);
 	bool AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas);
 	bool DeleteChatMsgForUser(int messageId, int uid) {
@@ -46,8 +62,8 @@ public:
 	bool UpdateFriendRemark(int selfId, int friendId, const std::string& remark) {
 		return _dao.UpdateFriendRemark(selfId, friendId, remark);
 	}
-	bool DeleteFriendOneSide(int selfId, int friendId) {
-		return _dao.DeleteFriendOneSide(selfId, friendId);
+	bool DeleteFriendBothSides(int selfId, int friendId) {
+		return _dao.DeleteFriendBothSides(selfId, friendId);
 	}
 	bool EnsureFriend(int selfId, int friendId) {
 		return _dao.EnsureFriend(selfId, friendId);

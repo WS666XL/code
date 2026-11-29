@@ -221,3 +221,39 @@ KickUserRsp ChatGrpcClient::NotifyKickUser(std::string server_ip, const KickUser
 
 	return rsp;
 }
+
+message::ForwardNotifyRsp ChatGrpcClient::ForwardNotify(
+	const std::string& server_ip, int to_uid, short msg_id, const std::string& payload)
+{
+	message::ForwardNotifyRsp rsp;
+	rsp.set_error(ErrorCodes::Success);
+
+	auto find_iter = _pools.find(server_ip);
+	if (find_iter == _pools.end()) {
+		LLOG_WARN << "ForwardNotify: no grpc pool for server [" << server_ip << "]" << std::endl;
+		return rsp;
+	}
+
+	auto& pool = find_iter->second;
+	ClientContext context;
+	auto stub = pool->getConnection();
+	if (!stub) {
+		rsp.set_error(ErrorCodes::RPCFailed);
+		return rsp;
+	}
+	Defer defercon([&stub, &pool]() {
+		pool->returnConnection(std::move(stub));
+		});
+
+	message::ForwardNotifyReq req;
+	req.set_to_uid(to_uid);
+	req.set_msg_id(msg_id);
+	req.set_payload(payload);
+	Status status = stub->ForwardNotify(&context, req, &rsp);
+	if (!status.ok()) {
+		LLOG_WARN << "ForwardNotify rpc to [" << server_ip << "] uid=" << to_uid
+			<< " msg_id=" << msg_id << " err=" << status.error_message() << std::endl;
+		rsp.set_error(ErrorCodes::RPCFailed);
+	}
+	return rsp;
+}

@@ -174,9 +174,103 @@ ChatDialog::ChatDialog(QWidget *parent)
     connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_img_chat_msg,
             this, &ChatDialog::slot_img_chat_msg);
 
-    //day41 群聊：1056 建群回包
+    //day41 群聊：1056 建群回包 + 1067 受邀建群实时推送
     connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_create_group_rsp,
             this, &ChatDialog::slot_create_group_rsp);
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_notify_create_group,
+            this, &ChatDialog::slot_notify_create_group);
+
+    //1071 群主踢人回包：刷新群人数与标题
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_kick_group_member_rsp,
+            this, [this](int error, int thread_id, int /*target_uid*/, int member_count) {
+                if (error != ErrorCodes::SUCCESS) {
+                    QTimer::singleShot(0, this, [this]() {
+                        QMessageBox::warning(this, tr("踢人失败"),
+                            tr("踢出群成员失败（仅群主可操作），请稍后重试。"));
+                    });
+                    return;
+                }
+                auto data = UserMgr::GetInstance()->GetChatThreadByThreadId(thread_id);
+                if (data) {
+                    data->SetMemberCount(member_count);
+                    RefreshChatListItem(thread_id, data);
+                    if (_cur_chat_thread_id == thread_id) {
+                        ui->chat_page->RefreshFriendDisplay();
+                    }
+                }
+            });
+
+    //1072 群踢人实时推送：若自己被踢则立即移除群会话，否则刷新群人数
+    //（弹窗用 singleShot 异步弹出，避免阻塞 TcpMgr::readyRead 导致心跳/消息积压）
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_notify_kick_group_member,
+            this, [this](int thread_id, int target_uid, int /*operator_uid*/,
+                         QString group_name, int member_count) {
+                if (target_uid == UserMgr::GetInstance()->GetUid()) {
+                    RemoveGroupLocally(thread_id);
+                    QTimer::singleShot(0, this, [this, group_name]() {
+                        QMessageBox::information(this, QStringLiteral("群聊通知"),
+                            QStringLiteral("你已被群主移出群聊「%1」。").arg(group_name));
+                    });
+                    return;
+                }
+                auto data = UserMgr::GetInstance()->GetChatThreadByThreadId(thread_id);
+                if (data) {
+                    data->SetMemberCount(member_count);
+                    RefreshChatListItem(thread_id, data);
+                    if (_cur_chat_thread_id == thread_id) {
+                        ui->chat_page->RefreshFriendDisplay();
+                    }
+                }
+            });
+
+    //1074 群主解散群聊回包：移除该群及全部本地缓存记录
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_dissolve_group_rsp,
+            this, [this](int error, int thread_id, QString /*group_name*/) {
+                if (error != ErrorCodes::SUCCESS) {
+                    QTimer::singleShot(0, this, [this]() {
+                        QMessageBox::warning(this, tr("解散群聊失败"),
+                            tr("解散群聊失败（仅群主可操作），请稍后重试。"));
+                    });
+                    return;
+                }
+                RemoveGroupLocally(thread_id);
+            });
+
+    //1075 群解散实时推送：所有成员立即移除该群及本地聊天记录
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_notify_dissolve_group,
+            this, [this](int thread_id, int /*owner_id*/, QString group_name) {
+                RemoveGroupLocally(thread_id);
+                QTimer::singleShot(0, this, [this, group_name]() {
+                    QMessageBox::information(this, QStringLiteral("群聊通知"),
+                        QStringLiteral("群聊「%1」已被群主解散，聊天记录已清空。").arg(group_name));
+                });
+            });
+
+    //1078 非群主退出群聊回包：立即移除该群及本地聊天记录
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_quit_group_rsp,
+            this, [this](int error, int thread_id, QString /*group_name*/) {
+                if (error != ErrorCodes::SUCCESS) {
+                    QTimer::singleShot(0, this, [this]() {
+                        QMessageBox::warning(this, QStringLiteral("退出群聊失败"),
+                            QStringLiteral("退出群聊失败（群主请使用解散群聊），请稍后重试。"));
+                    });
+                    return;
+                }
+                RemoveGroupLocally(thread_id);
+            });
+
+    //1079 成员退群实时推送：群内其余在线成员刷新群人数与标题
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_notify_quit_group,
+            this, [this](int thread_id, int /*uid*/, QString /*group_name*/, int member_count) {
+                auto data = UserMgr::GetInstance()->GetChatThreadByThreadId(thread_id);
+                if (data) {
+                    data->SetMemberCount(member_count);
+                    RefreshChatListItem(thread_id, data);
+                    if (_cur_chat_thread_id == thread_id) {
+                        ui->chat_page->RefreshFriendDisplay();
+                    }
+                }
+            });
 
     //1057 头像变更通知：列表/联系人条目的刷新由 global 的注册表机制统一处理，
     //这里负责当前打开的聊天页——把该用户发的消息气泡头像一并重刷。
@@ -235,7 +329,7 @@ ChatDialog::ChatDialog(QWidget *parent)
                 ui->con_user_list->RefreshFriendInfo(friend_uid);
             });
 
-    //1066 删除好友回包：移除好友、联系人条目和左侧会话条目
+    //1066 删除好友回包（双向删除）：移除好友、联系人条目、会话条目及本地聊天记录
     connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_delete_friend_rsp,
             this, [this](int error, int friend_uid) {
                 if (error != ErrorCodes::SUCCESS) {
@@ -243,27 +337,13 @@ ChatDialog::ChatDialog(QWidget *parent)
                         tr("服务端删除好友失败，请稍后重试。"));
                     return;
                 }
+                RemoveFriendAndChatLocally(friend_uid);
+            });
 
-                const int thread_id = UserMgr::GetInstance()->GetThreadIdByUid(friend_uid);
-                if (thread_id > 0) {
-                    auto it = _chat_thread_items.find(thread_id);
-                    if (it != _chat_thread_items.end()) {
-                        QListWidgetItem* item = it.value();
-                        const int row = ui->chat_user_list->row(item);
-                        if (row >= 0) {
-                            delete ui->chat_user_list->takeItem(row);
-                        }
-                        _chat_thread_items.erase(it);
-                    }
-                    if (_cur_chat_thread_id == thread_id) {
-                        ui->chat_page->ClearChat();
-                        _cur_chat_thread_id = 0;
-                    }
-                    UserMgr::GetInstance()->RemoveChatThreadByOtherUid(friend_uid);
-                }
-
-                UserMgr::GetInstance()->RemoveFriend(friend_uid);
-                ui->con_user_list->RemoveFriend(friend_uid);
+    //1076 双向删除好友实时推送：被对方删除时同步移除好友、会话与聊天记录
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_notify_delete_friend,
+            this, [this](int friend_uid) {
+                RemoveFriendAndChatLocally(friend_uid);
             });
 
     //1022 修改资料成功：刷新当前聊天页里自己气泡的昵称
@@ -457,33 +537,117 @@ void ChatDialog::slot_text_chat_msg(std::vector<std::shared_ptr<TextChatData>> m
 
 }
 
-//1056 建群回包：发起人本地立即建群条目并跳转过去（群名来自回包；
-//受邀请成员不实时刷新，登录时 1026 自然带出）
+//1056 建群回包：发起人本地立即建群条目并跳转过去
 void ChatDialog::slot_create_group_rsp(bool success, int thread_id,
-    QString name, int member_count)
+    QString name, int member_count, int owner_id)
 {
     if (!success) {
         LLOG_DEBUG << "create group failed";
         return;
     }
-
-    auto chat_thread_data = std::make_shared<ChatThreadData>(0, thread_id, 0,
-        ChatFormType::GROUP);
-    chat_thread_data->SetGroupName(name);
-    chat_thread_data->SetMemberCount(member_count);
-    UserMgr::GetInstance()->AddChatThreadData(chat_thread_data, 0);
-
-    auto* chat_user_wid = new ChatUserWid();
-    chat_user_wid->SetChatData(chat_thread_data);
-    QListWidgetItem* item = new QListWidgetItem;
-    item->setSizeHint(chat_user_wid->sizeHint());
-    //新建的群排到列表最上面
-    ui->chat_user_list->insertItem(0, item);
-    ui->chat_user_list->setItemWidget(item, chat_user_wid);
-    _chat_thread_items.insert(thread_id, item);
-
+    AddOrSelectGroupThread(thread_id, name, member_count, owner_id, true);
     LLOG_DEBUG << "create group success: thread_id=" << thread_id
-             << "name=" << name << "members=" << member_count;
+               << "name=" << name << "members=" << member_count << "owner=" << owner_id;
+}
+
+//1067 建群实时推送：受邀在线成员立即在左侧会话列表看到新群
+void ChatDialog::slot_notify_create_group(int thread_id, QString name,
+    int member_count, int owner_id)
+{
+    AddOrSelectGroupThread(thread_id, name, member_count, owner_id, false);
+    LLOG_DEBUG << "notify create group: thread_id=" << thread_id
+               << "name=" << name << "members=" << member_count << "owner=" << owner_id;
+}
+
+void ChatDialog::AddOrSelectGroupThread(int thread_id, const QString& name,
+    int member_count, int owner_id, bool jump_to_chat)
+{
+    if (thread_id <= 0) {
+        return;
+    }
+    auto chat_thread_data = UserMgr::GetInstance()->GetChatThreadByThreadId(thread_id);
+    if (!chat_thread_data) {
+        chat_thread_data = std::make_shared<ChatThreadData>(0, thread_id, 0,
+            ChatFormType::GROUP);
+        chat_thread_data->SetGroupName(name);
+        chat_thread_data->SetMemberCount(member_count);
+        chat_thread_data->SetOwnerId(owner_id);
+        UserMgr::GetInstance()->AddChatThreadData(chat_thread_data, 0);
+    } else {
+        chat_thread_data->SetGroupName(name);
+        chat_thread_data->SetMemberCount(member_count);
+        chat_thread_data->SetOwnerId(owner_id);
+    }
+
+    if (_chat_thread_items.find(thread_id) == _chat_thread_items.end()) {
+        auto* chat_user_wid = new ChatUserWid();
+        chat_user_wid->SetChatData(chat_thread_data);
+        QListWidgetItem* item = new QListWidgetItem;
+        item->setSizeHint(chat_user_wid->sizeHint());
+        ui->chat_user_list->insertItem(0, item);
+        ui->chat_user_list->setItemWidget(item, chat_user_wid);
+        _chat_thread_items.insert(thread_id, item);
+    } else {
+        RefreshChatListItem(thread_id, chat_thread_data);
+    }
+
+    if (jump_to_chat) {
+        ui->side_chat_lb->SetSelected(true);
+        SetSelectChatItem(thread_id);
+        SetSelectChatPage(thread_id);
+        slot_side_chat();
+    }
+}
+
+void ChatDialog::RemoveGroupLocally(int thread_id)
+{
+    if (thread_id <= 0) {
+        return;
+    }
+    auto it = _chat_thread_items.find(thread_id);
+    if (it != _chat_thread_items.end()) {
+        QListWidgetItem* item = it.value();
+        const int row = ui->chat_user_list->row(item);
+        if (row >= 0) {
+            delete ui->chat_user_list->takeItem(row);
+        }
+        _chat_thread_items.erase(it);
+    }
+    if (_cur_chat_thread_id == thread_id) {
+        ui->chat_page->ClearChat();
+        _cur_chat_thread_id = 0;
+    }
+    UserMgr::GetInstance()->RemoveChatThreadByThreadId(thread_id);
+}
+
+void ChatDialog::RemoveFriendAndChatLocally(int friend_uid)
+{
+    if (friend_uid <= 0) {
+        return;
+    }
+    const int thread_id = UserMgr::GetInstance()->GetThreadIdByUid(friend_uid);
+    if (thread_id > 0) {
+        auto it = _chat_thread_items.find(thread_id);
+        if (it != _chat_thread_items.end()) {
+            QListWidgetItem* item = it.value();
+            const int row = ui->chat_user_list->row(item);
+            if (row >= 0) {
+                delete ui->chat_user_list->takeItem(row);
+            }
+            _chat_thread_items.erase(it);
+        }
+        if (_cur_chat_thread_id == thread_id) {
+            ui->chat_page->ClearChat();
+            _cur_chat_thread_id = 0;
+        }
+        UserMgr::GetInstance()->RemoveChatThreadByOtherUid(friend_uid);
+    }
+
+    UserMgr::GetInstance()->RemoveFriend(friend_uid);
+    ui->con_user_list->RemoveFriend(friend_uid);
+    if (ui->stackedWidget->currentWidget() == ui->friend_info_page) {
+        ui->stackedWidget->setCurrentWidget(ui->chat_page);
+    }
 }
 
 //刷新左侧聊天列表里某个会话条目的显示（最后消息内容 + 时间）
@@ -989,6 +1153,7 @@ void ChatDialog::slot_load_chat_thread(bool load_more, int last_thread_id,
                 ChatFormType::GROUP);
             chat_thread_data->SetGroupName(cti->_group_name);
             chat_thread_data->SetMemberCount(cti->_member_count);
+            chat_thread_data->SetOwnerId(cti->_owner_id);
             UserMgr::GetInstance()->AddChatThreadData(chat_thread_data, 0);
 
             auto* chat_user_wid = new ChatUserWid();

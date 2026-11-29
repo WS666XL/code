@@ -46,8 +46,31 @@ done
 # 确保 FileServer 文件输出目录存在
 mkdir -p "$BUILD/FileServer/output" "$BUILD/FileServer/static"
 
-# 查找 node 可执行文件（兼容系统安装与 nvm 非交互 shell）
-NODE_BIN="$(command -v node 2>/dev/null || ls -1d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -n 1 || true)"
+# 检查依赖：Redis (127.0.0.1:6380) 未运行时，若本机装了 redis-server 则自动拉起
+if ! (echo > /dev/tcp/127.0.0.1/6380) 2>/dev/null; then
+    if command -v redis-server > /dev/null 2>&1; then
+        setsid redis-server --bind 127.0.0.1 --port 6380 --requirepass 123456 \
+            --save "" --appendonly no --dir /tmp > /tmp/redis_6380.log 2>&1 < /dev/null &
+        for i in $(seq 1 20); do
+            (echo > /dev/tcp/127.0.0.1/6380) 2>/dev/null && break
+            sleep 0.1
+        done
+        if (echo > /dev/tcp/127.0.0.1/6380) 2>/dev/null; then
+            echo "started Redis (127.0.0.1:6380, log: /tmp/redis_6380.log)"
+        else
+            echo "[WARN] Redis (127.0.0.1:6380) 自动启动失败，请检查 /tmp/redis_6380.log"
+        fi
+    else
+        echo "[WARN] Redis (127.0.0.1:6380) 未运行，MsgServer 将无法启动！"
+    fi
+fi
+
+if ! (echo > /dev/tcp/127.0.0.1/3306) 2>/dev/null; then
+    echo "[WARN] MySQL (127.0.0.1:3306) 未运行，服务端可能无法正常处理登录/消息！"
+fi
+
+# 查找 node 可执行文件（兼容系统安装、~/.local/opt/node* 与 nvm 非交互 shell）
+NODE_BIN="$(command -v node 2>/dev/null || ls -1d "$HOME"/.local/opt/node*/bin/node "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -n 1 || true)"
 
 # 启动 MailService（Node.js 邮件验证码服务）
 MAIL_STARTED=0

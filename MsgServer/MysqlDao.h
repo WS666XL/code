@@ -198,6 +198,18 @@ public:
 		const std::vector<int>& member_uids, int& thread_id);
 	// 拉群成员 uid 列表（群消息转发时遍历用）
 	bool GetGroupMembers(int thread_id, std::vector<int>& member_uids);
+	// 拉群详情（群主、群名、成员基础资料），用于群成员管理面板
+	bool GetGroupDetail(int thread_id, int& owner_id, std::string& group_name,
+		std::vector<GroupMemberInfo>& members);
+	// 群主踢人：校验 owner_id 后移除成员并返回剩余成员 uid 列表
+	bool KickGroupMember(int thread_id, int owner_uid, int target_uid,
+		std::string& group_name, std::vector<int>& remain_member_uids, int& err_code);
+	// 群主解散群聊：校验 owner_id 后事务内彻底清空群聊天记录、成员表、群表与会话表
+	bool DissolveGroup(int thread_id, int owner_uid, std::string& group_name,
+		std::vector<int>& member_uids, int& err_code);
+	// 普通成员主动退群：校验非群主且在群内后移除该成员，返回剩余成员 uid 列表
+	bool QuitGroup(int thread_id, int uid, std::string& group_name,
+		std::vector<int>& remain_member_uids, int& err_code);
 	// 按 thread_id 分页拉取历史消息，lastId 为上页最后一条 message_id。
 	// uid 用于排除该用户自己删除过的消息（"删除"只影响自己视角，不动别人的记录）
 	std::shared_ptr<PageResult> LoadChatMsg(int threadId, int lastId, int pageSize, int uid);
@@ -209,8 +221,8 @@ public:
 	bool UpdateUserInfo(int uid, const std::string& nick, const std::string& desc);
 	// 好友备注：写 friend 表的 back 列（self_id → friend_id 这一行）
 	bool UpdateFriendRemark(int selfId, int friendId, const std::string& remark);
-	// 删除好友：只删自己这一侧的 friend 行（对方好友列表不受影响）
-	bool DeleteFriendOneSide(int selfId, int friendId);
+	// 双向删除好友并彻底清空私聊聊天记录
+	bool DeleteFriendBothSides(int selfId, int friendId);
 	// 幂等建立好友关系（AI 助手固定好友用）
 	bool EnsureFriend(int selfId, int friendId);
 private:

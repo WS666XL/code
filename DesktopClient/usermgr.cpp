@@ -131,13 +131,38 @@ bool UserMgr::CheckFriendById(int uid)
 void UserMgr::AddFriend(std::shared_ptr<AuthRsp> auth_rsp)
 {
     auto friend_info = std::make_shared<UserInfo>(auth_rsp);
+    std::lock_guard<std::mutex> lock(_mtx);
     _friend_map[friend_info->_uid] = friend_info;
+    // 同步维护 _friend_list（去重），确保刚通过好友即可在建群选人列表中看到
+    bool found = false;
+    for (auto& existing : _friend_list) {
+        if (existing->_uid == friend_info->_uid) {
+            existing = friend_info;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        _friend_list.push_back(friend_info);
+    }
 }
 
 void UserMgr::AddFriend(std::shared_ptr<AuthInfo> auth_info)
 {
     auto friend_info = std::make_shared<UserInfo>(auth_info);
+    std::lock_guard<std::mutex> lock(_mtx);
     _friend_map[friend_info->_uid] = friend_info;
+    bool found = false;
+    for (auto& existing : _friend_list) {
+        if (existing->_uid == friend_info->_uid) {
+            existing = friend_info;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        _friend_list.push_back(friend_info);
+    }
 }
 
 std::shared_ptr<UserInfo> UserMgr::GetFriendById(int uid)
@@ -217,6 +242,22 @@ void UserMgr::RemoveChatThreadByOtherUid(int uid)
     _chat_thread_ids.erase(
         std::remove(_chat_thread_ids.begin(), _chat_thread_ids.end(), thread_id),
         _chat_thread_ids.end());
+}
+
+void UserMgr::RemoveChatThreadByThreadId(int thread_id)
+{
+    std::lock_guard<std::mutex> lock(_mtx);
+    _chat_map.remove(thread_id);
+    _chat_thread_ids.erase(
+        std::remove(_chat_thread_ids.begin(), _chat_thread_ids.end(), thread_id),
+        _chat_thread_ids.end());
+    for (auto it = _uid_to_thread_id.begin(); it != _uid_to_thread_id.end(); ) {
+        if (it.value() == thread_id) {
+            it = _uid_to_thread_id.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 std::vector<std::shared_ptr<UserInfo> > UserMgr::GetChatListPerPage()

@@ -34,6 +34,10 @@
 #include<QAction>
 #include<QCursor>
 #include<QInputDialog>
+#include<QDialog>
+#include<QListWidget>
+#include<QPushButton>
+#include<QVBoxLayout>
 
 ChatPage::ChatPage(QWidget *parent)
     : QWidget(parent)
@@ -48,6 +52,35 @@ ChatPage::ChatPage(QWidget *parent)
     // 回车发送：MessageTextEdit 在 keyPressEvent 中拦截回车发出 send() 信号，
     // 这里通过信号与槽接到发送按钮的槽函数（Shift+Enter / Ctrl+Enter 仍可换行）
     connect(ui->chatEdit, &MessageTextEdit::send, this, &ChatPage::on_send_btn_clicked);
+
+    // 1069 群成员列表回包：打开群成员管理弹窗（群主可踢人，普通成员只读查看）。
+    // 注意：不能在 TcpMgr::readyRead 调用栈里同步 exec() 模态弹窗，
+    // 否则弹窗打开期间 QTcpSocket 会暂停派发 readyRead（导致 1071/1024 心跳等全部卡到关窗后才处理）
+    connect(TcpMgr::GetInstance().get(), &TcpMgr::sig_group_members_rsp, this,
+            [this](int error, int thread_id, int owner_id, QString group_name,
+                   std::vector<GroupMemberInfo> members) {
+                if (_pending_group_members_thread_id <= 0 ||
+                    thread_id != _pending_group_members_thread_id) {
+                    return;
+                }
+                _pending_group_members_thread_id = 0;
+                if (error != ErrorCodes::SUCCESS) {
+                    QTimer::singleShot(0, this, [this]() {
+                        QMessageBox::warning(this, QStringLiteral("提示"),
+                            QStringLiteral("获取群成员列表失败，请稍后重试。"));
+                    });
+                    return;
+                }
+                if (_chat_data && _chat_data->GetThreadId() == thread_id) {
+                    _chat_data->SetOwnerId(owner_id);
+                    _chat_data->SetMemberCount(static_cast<int>(members.size()));
+                    RefreshFriendDisplay();
+                }
+                QTimer::singleShot(0, this,
+                    [this, thread_id, owner_id, group_name, members = std::move(members)]() {
+                        ShowGroupMembersDialog(thread_id, owner_id, group_name, members);
+                    });
+            });
 
     //设置图标样式
     ui->emo_lb->SetState("normal","hover","press","normal","hover","press");
@@ -263,11 +296,55 @@ void ChatPage::AttachTransferContext(QWidget* bubble, const QString& name, bool 
     }
 }
 
-// 标题右侧"..."：好友备注 / 删除好友。
-// 设置备注弹输入框，保存后由 ChatDialog 处理 1064 回包并刷新界面
+// 标题右侧"..."：私聊（备注/删除好友/AI Key）与群聊（查看成员/群主踢人/解散群聊）
 void ChatPage::ShowFriendMenu()
 {
-    if (!_chat_data || _chat_data->IsGroup()) {
+    if (!_chat_data) {
+        return;
+    }
+
+    if (_chat_data->IsGroup()) {
+        const int thread_id = _chat_data->GetThreadId();
+        const int self_uid = UserMgr::GetInstance()->GetUid();
+        const bool is_owner = (_chat_data->GetOwnerId() > 0 && _chat_data->GetOwnerId() == self_uid);
+
+        QMenu menu(this);
+        QAction* members_action = menu.addAction(
+            is_owner ? QStringLiteral("群成员管理（踢人）") : QStringLiteral("查看群成员"));
+        QAction* dissolve_action = nullptr;
+        QAction* quit_action = nullptr;
+        if (is_owner) {
+            dissolve_action = menu.addAction(QStringLiteral("解散群聊"));
+        } else {
+            quit_action = menu.addAction(QStringLiteral("退出群聊"));
+        }
+        QAction* chosen = menu.exec(QCursor::pos());
+        if (chosen == members_action) {
+            _pending_group_members_thread_id = thread_id;
+            TcpMgr::GetInstance()->RequestGroupMembers(thread_id);
+            return;
+        }
+        if (dissolve_action && chosen == dissolve_action) {
+            const auto ret = QMessageBox::question(
+                this, QStringLiteral("解散群聊"),
+                QStringLiteral("确定解散群聊「%1」吗？\n解散后所有成员将被移出，且全部聊天记录永久清空。")
+                    .arg(_chat_data->GetGroupName()),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (ret == QMessageBox::Yes) {
+                TcpMgr::GetInstance()->DissolveGroup(thread_id);
+            }
+            return;
+        }
+        if (quit_action && chosen == quit_action) {
+            const auto ret = QMessageBox::question(
+                this, QStringLiteral("退出群聊"),
+                QStringLiteral("确定退出群聊「%1」吗？\n退出后将不再接收该群消息，本地聊天记录也将清空。")
+                    .arg(_chat_data->GetGroupName()),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (ret == QMessageBox::Yes) {
+                TcpMgr::GetInstance()->QuitGroup(thread_id);
+            }
+        }
         return;
     }
 
@@ -307,12 +384,88 @@ void ChatPage::ShowFriendMenu()
     if (chosen == delete_action) {
         const auto ret = QMessageBox::question(
             this, QStringLiteral("删除好友"),
-            QStringLiteral("确定删除好友「%1」吗？").arg(display_name),
+            QStringLiteral("确定删除好友「%1」吗？\n将同时从双方好友列表移除，并永久清空聊天记录。")
+                .arg(display_name),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (ret == QMessageBox::Yes) {
             TcpMgr::GetInstance()->DeleteFriend(friend_uid);
         }
     }
+}
+
+void ChatPage::ShowGroupMembersDialog(int thread_id, int owner_id, const QString& group_name,
+                                      const std::vector<GroupMemberInfo>& members)
+{
+    const int self_uid = UserMgr::GetInstance()->GetUid();
+    const bool is_owner = (owner_id > 0 && owner_id == self_uid);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(is_owner ? QStringLiteral("群成员管理 - %1").arg(group_name)
+                                : QStringLiteral("群成员 - %1").arg(group_name));
+    dlg.setFixedSize(340, 420);
+
+    auto* layout = new QVBoxLayout(&dlg);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(10);
+
+    auto* tip_lb = new QLabel(
+        is_owner ? QStringLiteral("共 %1 人（你是群主，可选中成员移出群聊）").arg(members.size())
+                 : QStringLiteral("共 %1 人").arg(members.size()),
+        &dlg);
+    tip_lb->setStyleSheet("color:#666; font-size:12px;");
+    layout->addWidget(tip_lb);
+
+    auto* list = new QListWidget(&dlg);
+    for (const auto& m : members) {
+        QString label = m.name.isEmpty() ? QString::number(m.uid) : m.name;
+        if (m.uid == owner_id) {
+            label += QStringLiteral("  [群主]");
+        }
+        if (m.uid == self_uid) {
+            label += QStringLiteral(" (我)");
+        }
+        auto* item = new QListWidgetItem(label, list);
+        item->setData(Qt::UserRole, m.uid);
+    }
+    layout->addWidget(list, 1);
+
+    auto* btn_layout = new QHBoxLayout();
+    btn_layout->addStretch();
+    if (is_owner) {
+        auto* kick_btn = new QPushButton(QStringLiteral("踢出群聊"), &dlg);
+        kick_btn->setEnabled(false);
+        connect(list, &QListWidget::currentItemChanged, &dlg,
+                [kick_btn, self_uid](QListWidgetItem* current, QListWidgetItem*) {
+                    bool can_kick = current && current->data(Qt::UserRole).toInt() != self_uid;
+                    kick_btn->setEnabled(can_kick);
+                });
+        connect(kick_btn, &QPushButton::clicked, &dlg,
+                [&dlg, list, thread_id, tip_lb]() {
+                    auto* cur = list->currentItem();
+                    if (!cur) {
+                        return;
+                    }
+                    int target_uid = cur->data(Qt::UserRole).toInt();
+                    const QString name = cur->text();
+                    const auto ret = QMessageBox::question(
+                        &dlg, QStringLiteral("踢出群聊"),
+                        QStringLiteral("确定将「%1」移出群聊吗？").arg(name),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                    if (ret == QMessageBox::Yes) {
+                        TcpMgr::GetInstance()->KickGroupMember(thread_id, target_uid);
+                        delete list->takeItem(list->row(cur));
+                        tip_lb->setText(QStringLiteral("共 %1 人（你是群主，可选中成员移出群聊）")
+                                            .arg(list->count()));
+                    }
+                });
+        btn_layout->addWidget(kick_btn);
+    }
+    auto* close_btn = new QPushButton(QStringLiteral("关闭"), &dlg);
+    connect(close_btn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btn_layout->addWidget(close_btn);
+    layout->addLayout(btn_layout);
+
+    dlg.exec();
 }
 
 // 设置百炼 API Key：只写本机 AppData，不上传服务端
@@ -635,9 +788,9 @@ void ChatPage::SetChatData(std::shared_ptr<ChatThreadData> chat_data) {
     }
 
     RefreshFriendDisplay();
-    //群聊不显示好友备注/删除好友菜单
+    // 私聊（备注/删除/AI Key）与群聊（成员管理/踢人/解散）统一显示右侧 "..." 按钮
     if (_more_btn) {
-        _more_btn->setVisible(!_chat_data->IsGroup());
+        _more_btn->show();
     }
 
     clearItems();
@@ -658,8 +811,17 @@ void ChatPage::RefreshFriendDisplay()
         return;
     }
     if (_chat_data->IsGroup()) {
-        ui->title_lb->setText(QString("%1(%2)").arg(_chat_data->GetGroupName())
-                              .arg(_chat_data->GetMemberCount()));
+        const bool is_owner = (_chat_data->GetOwnerId() > 0 &&
+                               _chat_data->GetOwnerId() == UserMgr::GetInstance()->GetUid());
+        if (is_owner) {
+            ui->title_lb->setText(QStringLiteral("%1(%2) [群主]")
+                                      .arg(_chat_data->GetGroupName())
+                                      .arg(_chat_data->GetMemberCount()));
+        } else {
+            ui->title_lb->setText(QString("%1(%2)")
+                                      .arg(_chat_data->GetGroupName())
+                                      .arg(_chat_data->GetMemberCount()));
+        }
         return;
     }
 

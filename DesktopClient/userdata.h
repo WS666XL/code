@@ -268,10 +268,19 @@ struct ChatThreadInfo {
     int _user2_id;     //私聊时对应 private_chat.user2_id；群聊时设为 0
     QString _group_name; //群聊时的群名（服务端 1026 回包 join group_chat 带出；私聊为空）
     int _member_count = 0; //群聊成员数（服务端 1026 COUNT 子查询带出；私聊为 0）
+    int _owner_id = 0;     //群聊时的群主 uid（私聊为 0）
     ChatThreadInfo() = default;
 };
 
+struct GroupMemberInfo {
+    int uid = 0;
+    QString name;
+    QString nick;
+    QString icon;
+};
+
 Q_DECLARE_METATYPE(std::vector<std::shared_ptr<ChatThreadInfo>>)
+Q_DECLARE_METATYPE(std::vector<GroupMemberInfo>)
 
 //把服务端时间串("yyyy-MM-dd HH:mm:ss")格式化成微信风格的列表时间：
 //今天→"HH:mm"，昨天→"昨天"，一周内→"星期X"，今年→"MM/dd"，往年→"yyyy/MM/dd"
@@ -312,6 +321,8 @@ public:
     void SetGroupName(const QString& name) { _group_name = name; }
     int GetMemberCount() const { return _member_count; }
     void SetMemberCount(int count) { _member_count = count; }
+    int GetOwnerId() const { return _owner_id; }
+    void SetOwnerId(int owner_id) { _owner_id = owner_id; }
 private:
     void RecalcLastMsg();   //删除消息后按剩余消息重算最后一条内容/时间
     //如果是私聊，则为对方的id；如果是群聊，则为0
@@ -322,6 +333,7 @@ private:
     ChatFormType _form_type = ChatFormType::PRIVATE;
     QString _group_name;     //群聊时的群名（会话条目/聊天页标题显示用）
     int _member_count = 0;   //群聊成员数（条目显示"群名(N)"；私聊为 0）
+    int _owner_id = 0;       //群聊时的群主 uid（私聊为 0）
     QString _last_msg;       //最后一条消息的文本，聊天列表条目显示用
     QString _last_msg_time;  //最后一条消息的时间（服务端 "yyyy-MM-dd HH:mm:ss" 格式）
     //缓存消息 map，抽象为基类指针，兼容以后图片等其他类型消息
