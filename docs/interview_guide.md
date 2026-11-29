@@ -44,50 +44,93 @@
 ### 1.1 系统整体架构图（图 1）
 
 ```mermaid
-flowchart LR
-    Client["Qt6 桌面客户端 DesktopClient"]
+flowchart TD
+    subgraph ClientLayer["客户端与外联层"]
+        Client["DesktopClient (Qt6 桌面客户端)"]
+        AI["阿里云百炼大模型 API (HTTPS)"]
+    end
 
-    subgraph Edge["接入与鉴权层"]
+    subgraph EdgeLayer["接入与调度层"]
         GW["ApiGateway (HTTP :8080 / Boost.Beast)"]
         Mail["MailService (Node.js gRPC :50051)"]
         Route["RouteServer (gRPC :50052)"]
     end
 
-    subgraph Core["消息与文件核心层"]
+    subgraph CoreLayer["长连接消息与文件核心层"]
         M1["MsgServer im-node-1 (TCP :8090 / gRPC :50055)"]
         M2["MsgServer im-node-2 (TCP :8091 / gRPC :50056)"]
         FS["FileServer (TCP :9090)"]
     end
 
-    subgraph Store["存储与状态层"]
-        MySQL[("MySQL :3306 (用户/好友/会话/消息/文件索引)")]
-        Redis[("Redis :6380 (Token/路由/锁/负载/传输进度)")]
-        Disk[("本地磁盘 output/static (硬链接复用)")]
+    subgraph StoreLayer["数据存储与状态层"]
+        MySQL[("MySQL :3306 (用户/好友/会话/消息/file_object)")]
+        Redis[("Redis :6380 (Token/验证码/路由/锁/负载/进度)")]
+        Disk[("本地磁盘 output/static (分块落盘与硬链接复用)")]
     end
 
-    Client -- "HTTP 注册/登录/验证码" --> GW
-    GW -- "gRPC 发验证码" --> Mail
-    GW -- "gRPC 选节点/签Token" --> Route
-    Client -- "TCP 长连接 (4B TLV)" --> M1
-    Client -- "TCP 长连接 (4B TLV)" --> M2
-    Client -- "TCP 文件通道 (6B TLV)" --> FS
+    %% 0~4: DesktopClient 发起的连接（蓝色）
+    Client -->|"HTTP :8080 注册/登录/验证码"| GW
+    Client <-->|"TCP :8090 4B TLV 长连接（按路由）"| M1
+    Client <-->|"TCP :8091 4B TLV 长连接（按路由）"| M2
+    Client <-->|"TCP :9090 6B TLV 分块上传/下载"| FS
+    Client <-->|"HTTPS AI 助手直连"| AI
 
-    M1 <-->|"gRPC 跨节点推送/互踢"| M2
-    FS -- "gRPC 通知图片就绪/头像广播" --> M1
-    FS -- "gRPC 通知图片就绪/头像广播" --> M2
+    %% 5~8: ApiGateway 发起的调用（橙色）
+    GW -->|"gRPC :50051 发邮件验证码"| Mail
+    GW -->|"gRPC :50052 选最低负载节点 & 签 Token"| Route
+    GW -->|"校验登录 / reg_user 注册"| MySQL
+    GW -->|"校验验证码"| Redis
 
-    GW --> MySQL
-    GW --> Redis
-    Route --> Redis
-    Mail --> Redis
-    M1 --> MySQL
-    M1 --> Redis
-    M2 --> MySQL
-    M2 --> Redis
-    FS --> MySQL
-    FS --> Redis
-    FS --> Disk
+    %% 9: MailService 写入（玫红色）
+    Mail -->|"SMTP 发信后写 code_{email}"| Redis
+
+    %% 10: RouteServer 读写（青色）
+    Route -->|"读 logincount / 写 utoken_{uid}"| Redis
+
+    %% 11~15: MsgServer 双节点间与存储层（绿色）
+    M1 <-->|"gRPC :50055/:50056 ForwardNotify / 互踢"| M2
+    M1 -->|"用户/好友/会话/消息事务"| MySQL
+    M1 -->|"校验 Token / uip 路由 / 分布式锁 / logincount"| Redis
+    M2 -->|"用户/好友/会话/消息事务"| MySQL
+    M2 -->|"校验 Token / uip 路由 / 分布式锁 / logincount"| Redis
+
+    %% 16~20: FileServer 跨服通知与存储层（紫色）
+    FS -->|"gRPC :50055 图片就绪 1039 / 头像广播 1057"| M1
+    FS -->|"gRPC :50056 图片就绪 1039 / 头像广播 1057"| M2
+    FS -->|"file_object 秒传索引 / 更新头像"| MySQL
+    FS -->|"首块校验 Token / 断点进度 / filemd5"| Redis
+    FS -->|"32KB 分块落盘 / 硬链接秒传"| Disk
+
+    %% 节点配色（与各自连线颜色呼应）
+    classDef clientCls fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef aiCls fill:#fdf2f8,stroke:#db2777,stroke-width:1.5px,color:#831843
+    classDef gwCls fill:#fff7ed,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef mailCls fill:#fdf2f8,stroke:#db2777,stroke-width:2px,color:#831843
+    classDef routeCls fill:#ecfeff,stroke:#0891b2,stroke-width:2px,color:#164e63
+    classDef msgCls fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef fileCls fill:#faf5ff,stroke:#9333ea,stroke-width:2px,color:#581c87
+    classDef storeCls fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
+
+    class Client clientCls
+    class AI aiCls
+    class GW gwCls
+    class Mail mailCls
+    class Route routeCls
+    class M1,M2 msgCls
+    class FS fileCls
+    class MySQL,Redis,Disk storeCls
+
+    %% 按发出服务区分连线颜色（每条均带箭头）
+    linkStyle 0,1,2,3,4 stroke:#2563eb,stroke-width:2px
+    linkStyle 5,6,7,8 stroke:#ea580c,stroke-width:2px
+    linkStyle 9 stroke:#db2777,stroke-width:2px
+    linkStyle 10 stroke:#0891b2,stroke-width:2px
+    linkStyle 11 stroke:#15803d,stroke-width:2.5px
+    linkStyle 12,13,14,15 stroke:#16a34a,stroke-width:2px
+    linkStyle 16,17,18,19,20 stroke:#9333ea,stroke-width:2px
 ```
+
+> **连线颜色图例（按发起服务区分）**：🟦 蓝色 = `DesktopClient` 对外连接（单客户端按 `RouteServer` 路由仅连 `im-node-1` 或 `im-node-2` 其中之一）｜🟧 橙色 = `ApiGateway` 调用｜🩷 玫红 = `MailService` 写入｜🩵 青色 = `RouteServer` 读写｜🟩 绿色 = `MsgServer` 双节点互联与落库｜🟪 紫色 = `FileServer` 回推通知与落盘。
 
 ### 1.2 面试官高频追问
 
