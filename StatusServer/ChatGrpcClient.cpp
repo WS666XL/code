@@ -4,7 +4,7 @@
 ChatGrpcClient::ChatGrpcClient()
 {
 	auto& cfg = ConfigMgr::Inst();
-	auto server_list = cfg["MsgNodes"]["Name"];
+	auto server_list = cfg["ChatServers"]["Name"];
 
 	std::vector<std::string> words;
 

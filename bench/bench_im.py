@@ -113,7 +113,7 @@ def snapshot_server_rss() -> Dict[str, float]:
     out = subprocess.run(
         ["ps", "-eo", "comm,rss"], capture_output=True, text=True
     ).stdout
-    targets = {"ApiGateway", "RouteServer", "MsgServer", "FileServer"}
+    targets = {"GateServer", "StatusServer", "ChatServer", "ResourceServer"}
     rss_mb: Dict[str, float] = {}
     for line in out.splitlines():
         parts = line.split()
@@ -127,8 +127,8 @@ def setup_bench_data(num_users: int, mysql_user: str, mysql_pass: str, mysql_db:
     uids = [BENCH_UID_BASE + i for i in range(num_users)]
     # 备份 logincount，避免影响原有计数
     orig_counts = {
-        "im-node-1": run_redis(["HGET", "logincount", "im-node-1"], redis_port, redis_pass),
-        "im-node-2": run_redis(["HGET", "logincount", "im-node-2"], redis_port, redis_pass),
+        "ChatServer1": run_redis(["HGET", "logincount", "ChatServer1"], redis_port, redis_pass),
+        "ChatServer2": run_redis(["HGET", "logincount", "ChatServer2"], redis_port, redis_pass),
     }
 
     # 先清理上次可能残留的 bench 数据

@@ -1,4 +1,4 @@
-// MsgServer.cpp : 轻讯 IM 长连接消息节点入口（支持 -c <config.ini> 启动多实例）
+// ChatServer.cpp : 轻讯 IM 长连接聊天节点入口（支持 -c <chat1.ini/chat2.ini> 启动多实例）
 //
 
 #include "AsioIOServicePool.h"

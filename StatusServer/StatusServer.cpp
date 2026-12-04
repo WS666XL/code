@@ -20,7 +20,7 @@
 void RunServer() {
 	auto & cfg = ConfigMgr::Inst();
 	
-	std::string server_address(cfg["RouteServer"]["Host"]+":"+ cfg["RouteServer"]["Port"]);
+	std::string server_address(cfg["StatusServer"]["Host"]+":"+ cfg["StatusServer"]["Port"]);
 	StatusServiceImpl service;
 
 	grpc::ServerBuilder builder;

@@ -307,10 +307,10 @@ LogicSystem::LogicSystem() {
         root["host"] = reply.host();
 		root["port"] = reply.port();
 		// 文件服务器地址随登录回包下发：
-		// 客户端拿它发起 FileTcpMgr 长连接，换 FileServer 地址只改本配置不用重编客户端
+		// 客户端拿它发起 FileTcpMgr 长连接，换 ResourceServer 地址只改本配置不用重编客户端
 		auto& res_cfg = ConfigMgr::Inst();
-		root["reshost"] = res_cfg["FileServer"]["Host"];
-		root["resport"] = res_cfg["FileServer"]["Port"];
+		root["reshost"] = res_cfg["ResourceServer"]["Host"];
+		root["resport"] = res_cfg["ResourceServer"]["Port"];
 		// 补充下发用户资料：客户端 tcpmgr 解析登录响应时要用这些字段
 		// 构建自己的 UserInfo（此前缺失导致自己的头像/昵称显示错误）
         root["name"] = userInfo.name;

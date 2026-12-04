@@ -121,7 +121,7 @@ int main()
    auto &gCfgMgr = ConfigMgr::Inst() ;  
     // 日志：控制台 + logs/apigateway.log
     xulei::Logger::Init("apigateway", gCfgMgr["Log"]["Path"], gCfgMgr["Log"]["Level"]);
-    std::string gate_port_str = gCfgMgr["ApiGateway"]["Port"];
+    std::string gate_port_str = gCfgMgr["GateServer"]["Port"];
     unsigned short gate_port = static_cast<unsigned short>(atoi(gate_port_str.c_str()));
     if (gate_port == 0) {
         gate_port = 8080;

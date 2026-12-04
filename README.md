@@ -1,6 +1,6 @@
 # 轻讯（QingXun）— Qt6 + C++ 分布式即时通讯系统
 
-一个可独立部署运行的「微信风格」分布式即时通讯系统：**Qt6 桌面客户端（`DesktopClient`） + 4 个 C++ 核心服务（含双节点 `MsgServer`） + Node.js 邮件验证码服务（`MailService`）**，
+一个可独立部署运行的「微信风格」分布式即时通讯系统：**Qt6 桌面客户端（`ChatClient`） + 4 个 C++ 核心服务（含双节点 `ChatServer`） + Node.js 邮件验证码服务（`VerifyServer`）**，
 后台采用 MySQL 持久化、Redis 缓存令牌/路由与上传进度，服务间通过 gRPC 通信。
 
 支持好友/群聊、图片/文件分块断点续传、MD5 秒传持久化、好友备注、单侧删除好友、右键删除消息、图片全屏预览与内置 AI 助手等完整能力。
@@ -11,25 +11,25 @@
 
 | 模块 | 作用 | 端口 |
 | --- | --- | --- |
-| `DesktopClient/` | Qt6 桌面客户端（`qingxun.pro`，产物 `bin/qingxun`） | — |
-| `ApiGateway/` | HTTP 接入网关：获取验证码、注册、登录、重置密码 | 8080 |
-| `RouteServer/` | 节点路由与调度：按在线负载分配 `MsgServer` 节点并签发登录 Token | 50052（gRPC，仅本机） |
-| `MsgServer/` | 长连接消息节点（**单二进制，通过 `-c node1.ini` / `-c node2.ini` 启动双节点**） | `im-node-1`: 8090 / 50055<br>`im-node-2`: 8091 / 50056 |
-| `FileServer/` | 头像、图片与文件传输服务（分块断点续传、MD5 秒传与跨节点通知） | 9090 |
-| `MailService/` | Node.js + gRPC 邮箱验证码服务（发送 SMTP 邮件并写入 Redis） | 50051（gRPC，仅本机） |
+| `ChatClient/` | Qt6 桌面客户端（`qingxun.pro`，产物 `bin/qingxun`） | — |
+| `GateServer/` | HTTP 接入网关：获取验证码、注册、登录、重置密码 | 8080 |
+| `StatusServer/` | 节点路由与调度：按在线负载分配 `ChatServer` 节点并签发登录 Token | 50052（gRPC，仅本机） |
+| `ChatServer/` | 长连接消息节点（**单二进制，通过 `-c chat1.ini` / `-c chat2.ini` 启动双节点**） | `ChatServer1`: 8090 / 50055<br>`ChatServer2`: 8091 / 50056 |
+| `ResourceServer/` | 头像、图片与文件传输服务（分块断点续传、MD5 秒传与跨节点通知） | 9090 |
+| `VerifyServer/` | Node.js + gRPC 邮箱验证码服务（发送 SMTP 邮件并写入 Redis） | 50051（gRPC，仅本机） |
 | `sql/schema.sql` | MySQL 数据库初始化脚本（含建表、AI 助手账号与 `reg_user` 存储过程） | — |
 
 ```text
                         HTTP 8080                 gRPC 50051
-  DesktopClient ──────▶ ApiGateway ─────────────▶ MailService（发邮件验证码）
+  ChatClient ──────▶ GateServer ─────────────▶ VerifyServer（发邮件验证码）
        │                     │
        │                     │ gRPC 50052
        │              ┌──────▼───────┐
-       │              │ RouteServer  │  选一台 MsgServer + 签发 Token
+       │              │ StatusServer  │  选一台 ChatServer + 签发 Token
        │              └──────┬───────┘
        │  TCP 8090 / 8091    │
        │              ┌──────▼───────────────────┐   gRPC 50055/50056   ┌────────────┐
-       └─────────────▶│ MsgServer (im-node-1 / 2)│◀────────────────────▶│ FileServer │ TCP 9090
+       └─────────────▶│ ChatServer (ChatServer1 / 2)│◀────────────────────▶│ ResourceServer │ TCP 9090
                       └──────┬───────────────────┘                      └─────┬──────┘
                              │                                                │
                       MySQL 3306（用户/好友/消息）                     output/、static/（文件）
@@ -67,7 +67,7 @@ sudo ./cloud_build.sh --pause-db --public-ip <你的云服务器公网IP> --star
 ```
 
 **云服务器安全组（入方向 TCP）建议：**
-- **放行**：`22`（SSH）、`8080`（ApiGateway）、`8090`、`8091`（MsgServer 双节点）、`9090`（FileServer）
+- **放行**：`22`（SSH）、`8080`（GateServer）、`8090`、`8091`（ChatServer 双节点）、`9090`（ResourceServer）
 - **禁止公网访问**：`3306`（MySQL）、`6380`（Redis）、`50051`、`50052`、`50055`、`50056`（内部 gRPC，默认均仅监听 `127.0.0.1`）
 
 ---
@@ -109,10 +109,10 @@ redis-server --port 6380 --requirepass 123456 --daemonize yes
 redis-cli -p 6380 -a 123456 ping   # 返回 PONG
 ```
 
-### 3）配置邮箱验证码（`MailService`）
+### 3）配置邮箱验证码（`VerifyServer`）
 
 ```bash
-cd MailService
+cd VerifyServer
 cp config.example.json config.json   # 填入发件邮箱与 SMTP 授权码
 npm install --registry=https://registry.npmmirror.com
 ```
@@ -128,44 +128,44 @@ cmake --build build -j2
 
 编译产物：
 ```text
-build/ApiGateway/ApiGateway
-build/RouteServer/RouteServer
-build/MsgServer/MsgServer          # 同目录自动复制 node1.ini / node2.ini
-build/FileServer/FileServer
+build/GateServer/GateServer
+build/StatusServer/StatusServer
+build/ChatServer/ChatServer          # 同目录自动复制 chat1.ini / chat2.ini
+build/ResourceServer/ResourceServer
 ```
 
 ### 5）一键启停全部服务端
 
 ```bash
-./start_servers.sh        # 启动 MailService + ApiGateway + RouteServer + MsgServer(node1/node2) + FileServer
+./start_servers.sh        # 启动 VerifyServer + GateServer + StatusServer + ChatServer(node1/node2) + ResourceServer
 ./start_servers.sh stop   # 停止全部服务
 ```
 
 正常端口检查输出：
 ```text
-port 50051: OK    # MailService gRPC
-port 8080:  OK    # ApiGateway HTTP
-port 50052: OK    # RouteServer gRPC
-port 8090:  OK    # MsgServer im-node-1 TCP
-port 50055: OK    # MsgServer im-node-1 gRPC
-port 8091:  OK    # MsgServer im-node-2 TCP
-port 50056: OK    # MsgServer im-node-2 gRPC
-port 9090:  OK    # FileServer TCP
+port 50051: OK    # VerifyServer gRPC
+port 8080:  OK    # GateServer HTTP
+port 50052: OK    # StatusServer gRPC
+port 8090:  OK    # ChatServer1 TCP
+port 50055: OK    # ChatServer1 gRPC
+port 8091:  OK    # ChatServer2 TCP
+port 50056: OK    # ChatServer2 gRPC
+port 9090:  OK    # ResourceServer TCP
 ```
 
-### 6）编译与启动桌面客户端（`DesktopClient`）
+### 6）编译与启动桌面客户端（`ChatClient`）
 
 ```bash
-cd DesktopClient
+cd ChatClient
 qmake6 qingxun.pro
 make -j2
 ./bin/qingxun       # WSL 下中文输入法可用 ./chat-cn.sh 或 ./run_client.sh
 ```
 
-连接云服务器时，修改 `DesktopClient/config.ini`（以及 `bin/config.ini`）：
+连接云服务器时，修改 `ChatClient/config.ini`（以及 `bin/config.ini`）：
 
 ```ini
-[ApiGateway]
+[GateServer]
 host=47.112.116.146
 port=8080
 
@@ -181,13 +181,13 @@ level=debug
 
 | 服务 | 控制台重定向日志 | 滚动日志文件 |
 | --- | --- | --- |
-| `ApiGateway` | `/tmp/apigateway.log` | `build/ApiGateway/logs/apigateway.log` |
-| `RouteServer` | `/tmp/routeserver.log` | `build/RouteServer/logs/routeserver.log` |
-| `MsgServer (node1)` | `/tmp/msgserver_node1.log` | `build/MsgServer/logs/im-node-1.log` |
-| `MsgServer (node2)` | `/tmp/msgserver_node2.log` | `build/MsgServer/logs/im-node-2.log` |
-| `FileServer` | `/tmp/fileserver.log` | `build/FileServer/logs/file-node-1.log` |
-| `MailService` | `/tmp/mailservice.log` | — |
-| `DesktopClient` | — | `DesktopClient/bin/logs/client.log` |
+| `GateServer` | `/tmp/apigateway.log` | `build/GateServer/logs/apigateway.log` |
+| `StatusServer` | `/tmp/routeserver.log` | `build/StatusServer/logs/routeserver.log` |
+| `ChatServer (node1)` | `/tmp/msgserver_node1.log` | `build/ChatServer/logs/ChatServer1.log` |
+| `ChatServer (node2)` | `/tmp/msgserver_node2.log` | `build/ChatServer/logs/ChatServer2.log` |
+| `ResourceServer` | `/tmp/fileserver.log` | `build/ResourceServer/logs/ResourceServer1.log` |
+| `VerifyServer` | `/tmp/mailservice.log` | — |
+| `ChatClient` | — | `ChatClient/bin/logs/client.log` |
 
 ---
 
@@ -195,12 +195,12 @@ level=debug
 
 ```text
 qingxun/
-├── ApiGateway/         HTTP 接入网关（注册/登录/验证码/重置密码）
-├── RouteServer/        路由调度服务（节点负载均衡与 Token 签发）
-├── MsgServer/          IM 长连接消息节点（单二进制 + node1.ini / node2.ini 双节点配置）
-├── FileServer/         头像/图片/文件传输服务（断点续传、MD5 秒传）
-├── MailService/        Node.js gRPC 邮箱验证码服务
-├── DesktopClient/      Qt6 桌面客户端（qmake 工程 qingxun.pro）
+├── GateServer/         HTTP 接入网关（注册/登录/验证码/重置密码）
+├── StatusServer/        路由调度服务（节点负载均衡与 Token 签发）
+├── ChatServer/          IM 长连接消息节点（单二进制 + chat1.ini / chat2.ini 双节点配置）
+├── ResourceServer/         头像/图片/文件传输服务（断点续传、MD5 秒传）
+├── VerifyServer/        Node.js gRPC 邮箱验证码服务
+├── ChatClient/      Qt6 桌面客户端（qmake 工程 qingxun.pro）
 ├── common/Logger.h     服务端与客户端共用统一日志组件
 ├── sql/schema.sql      MySQL 建表与存储过程脚本
 ├── bench/              端到端压测脚本与基准报告

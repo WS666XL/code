@@ -12,7 +12,7 @@ ConfigMgr::ConfigMgr(){
 	} else if (boost::filesystem::exists(current_path / "config.ini")) {
 		config_path = current_path / "config.ini";
 	} else {
-		config_path = current_path / "node1.ini";
+		config_path = current_path / "chat1.ini";
 	}
 	LLOG_INFO << "Config path: " << config_path << std::endl;
 

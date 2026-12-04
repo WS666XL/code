@@ -27,7 +27,7 @@ Status StatusServiceImpl::GetChatServer(ServerContext* context, const GetChatSer
 StatusServiceImpl::StatusServiceImpl()
 {
 	auto& cfg = ConfigMgr::Inst();
-	auto server_list = cfg["MsgNodes"]["Name"];
+	auto server_list = cfg["ChatServers"]["Name"];
 
 	std::vector<std::string> words;
 

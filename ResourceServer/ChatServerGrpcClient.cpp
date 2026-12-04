@@ -5,11 +5,11 @@
 #include "const.h"
 #include <sstream>
 
-//构造：从 config.ini 的 [MsgNodes] 读全部 MsgServer 节点的 gRPC 地址建连接池。
-//与各节点配置文件的 SelfServer.RPCPort 对应（im-node-1=50055 / im-node-2=50056）
+//构造：从 config.ini 的 [ChatServers] 读全部 ChatServer 节点的 gRPC 地址建连接池。
+//与各节点配置文件的 SelfServer.RPCPort 对应（ChatServer1=50055 / ChatServer2=50056）
 ChatServerGrpcClient::ChatServerGrpcClient() {
 	auto& cfg = ConfigMgr::Inst();
-	auto node_list = cfg["MsgNodes"]["Name"];
+	auto node_list = cfg["ChatServers"]["Name"];
 	std::stringstream ss(node_list);
 	std::string server_name;
 	while (std::getline(ss, server_name, ',')) {

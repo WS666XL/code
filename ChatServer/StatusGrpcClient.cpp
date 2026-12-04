@@ -46,7 +46,7 @@ LoginRsp StatusGrpcClient::Login(int uid, std::string token)
 StatusGrpcClient::StatusGrpcClient()
 {
 	auto& gCfgMgr = ConfigMgr::Inst();
-	std::string host = gCfgMgr["RouteServer"]["Host"];
-	std::string port = gCfgMgr["RouteServer"]["Port"];
+	std::string host = gCfgMgr["StatusServer"]["Host"];
+	std::string port = gCfgMgr["StatusServer"]["Port"];
 	pool_.reset(new StatusConPool(5, host, port));
 }

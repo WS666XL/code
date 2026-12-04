@@ -14,10 +14,10 @@
 #   --install-deps      apt 安装 C++ / Node 编译依赖（需 root）
 #   --create-swap       若无 Swap 则自动创建 4G /swapfile（需 root）
 #   --pause-db          编译期间临时停用 mysql 释放内存，结束后自动恢复（需 root）
-#   --public-ip <IP>    把公网 IP 写入 ApiGateway/RouteServer 配置（供外网客户端连接）
+#   --public-ip <IP>    把公网 IP 写入 GateServer/StatusServer 配置（供外网客户端连接）
 #   --jobs <N> / -j <N> 指定编译并发数（默认：内存<=2.5G 用 1，否则用 2）
 #   --clean             清空 build/ 后重新编译
-#   --skip-mail         跳过 MailService 的 npm install
+#   --skip-mail         跳过 VerifyServer 的 npm install
 #   --start             编译完成后立即调用 ./start_servers.sh 启动全部服务
 # ============================================================
 set -e
@@ -108,13 +108,13 @@ if [ "$PAUSE_DB" -eq 1 ] && systemctl is-active --quiet mysql 2>/dev/null; then
     MYSQL_WAS_ACTIVE=1
 fi
 
-# 4. 安装 MailService 依赖（国内镜像加速；清理旧 lock 避免 npm 9 下 @grpc/grpc-js 缺 build/src/index.js）
-if [ "$SKIP_MAIL" -eq 0 ] && [ -f "$ROOT/MailService/package.json" ]; then
-    if [ ! -f "$ROOT/MailService/node_modules/@grpc/grpc-js/build/src/index.js" ]; then
-        echo "[4/5] 安装 MailService (Node.js) 依赖..."
-        (cd "$ROOT/MailService" && rm -rf node_modules package-lock.json && npm install --registry=https://registry.npmmirror.com --no-audit --no-fund)
+# 4. 安装 VerifyServer 依赖（国内镜像加速；清理旧 lock 避免 npm 9 下 @grpc/grpc-js 缺 build/src/index.js）
+if [ "$SKIP_MAIL" -eq 0 ] && [ -f "$ROOT/VerifyServer/package.json" ]; then
+    if [ ! -f "$ROOT/VerifyServer/node_modules/@grpc/grpc-js/build/src/index.js" ]; then
+        echo "[4/5] 安装 VerifyServer (Node.js) 依赖..."
+        (cd "$ROOT/VerifyServer" && rm -rf node_modules package-lock.json && npm install --registry=https://registry.npmmirror.com --no-audit --no-fund)
     else
-        echo "[4/5] MailService 依赖已存在，跳过 npm install"
+        echo "[4/5] VerifyServer 依赖已存在，跳过 npm install"
     fi
 fi
 
@@ -122,31 +122,31 @@ fi
 cd "$ROOT"
 [ "$CLEAN" -eq 1 ] && rm -rf "$ROOT/build"
 
-echo "[5/5] 编译 C++ 服务端 (ApiGateway / RouteServer / MsgServer / FileServer)..."
+echo "[5/5] 编译 C++ 服务端 (GateServer / StatusServer / ChatServer / ResourceServer)..."
 cmake -S "$ROOT" -B "$ROOT/build" \
     -DCMAKE_BUILD_TYPE= \
     -DCMAKE_CXX_FLAGS="-O1 -DNDEBUG" \
     -DUSER_PREFIX=""
 
 nice -n 19 cmake --build "$ROOT/build" \
-    --target ApiGateway RouteServer MsgServer FileServer \
+    --target GateServer StatusServer ChatServer ResourceServer \
     -j"$JOBS"
 
 # 若指定公网 IP，自动更新配置并同步到 build/
 if [ -n "$PUBLIC_IP" ]; then
     echo "[info] 写入公网 IP: ${PUBLIC_IP}"
-    sed -i "/^\[FileServer\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/ApiGateway/config.ini"
-    sed -i "/^\[im-node-1\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/RouteServer/config.ini"
-    sed -i "/^\[im-node-2\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/RouteServer/config.ini"
-    cp "$ROOT/ApiGateway/config.ini"  "$ROOT/build/ApiGateway/config.ini"
-    cp "$ROOT/RouteServer/config.ini" "$ROOT/build/RouteServer/config.ini"
+    sed -i "/^\[ResourceServer\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/GateServer/config.ini"
+    sed -i "/^\[ChatServer1\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/StatusServer/config.ini"
+    sed -i "/^\[ChatServer2\]/,/^\[/ s/^Host.*/Host = ${PUBLIC_IP}/" "$ROOT/StatusServer/config.ini"
+    cp "$ROOT/GateServer/config.ini"   "$ROOT/build/GateServer/config.ini"
+    cp "$ROOT/StatusServer/config.ini" "$ROOT/build/StatusServer/config.ini"
 fi
 
-# 同步其余配置文件并创建 FileServer 目录
-cp "$ROOT/MsgServer/node1.ini"  "$ROOT/build/MsgServer/node1.ini"
-cp "$ROOT/MsgServer/node2.ini"  "$ROOT/build/MsgServer/node2.ini"
-cp "$ROOT/FileServer/config.ini" "$ROOT/build/FileServer/config.ini"
-mkdir -p "$ROOT/build/FileServer/output" "$ROOT/build/FileServer/static"
+# 同步其余配置文件并创建 ResourceServer 目录
+cp "$ROOT/ChatServer/chat1.ini"       "$ROOT/build/ChatServer/chat1.ini"
+cp "$ROOT/ChatServer/chat2.ini"       "$ROOT/build/ChatServer/chat2.ini"
+cp "$ROOT/ResourceServer/config.ini"  "$ROOT/build/ResourceServer/config.ini"
+mkdir -p "$ROOT/build/ResourceServer/output" "$ROOT/build/ResourceServer/static"
 
 restore_db
 MYSQL_WAS_ACTIVE=0
@@ -154,10 +154,10 @@ MYSQL_WAS_ACTIVE=0
 echo "=========================================="
 echo " 编译完成！产物如下："
 ls -lh \
-    "$ROOT/build/ApiGateway/ApiGateway" \
-    "$ROOT/build/RouteServer/RouteServer" \
-    "$ROOT/build/MsgServer/MsgServer" \
-    "$ROOT/build/FileServer/FileServer"
+    "$ROOT/build/GateServer/GateServer" \
+    "$ROOT/build/StatusServer/StatusServer" \
+    "$ROOT/build/ChatServer/ChatServer" \
+    "$ROOT/build/ResourceServer/ResourceServer"
 echo "=========================================="
 
 if [ "$AUTO_START" -eq 1 ]; then

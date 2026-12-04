@@ -70,7 +70,7 @@ public:
 		this->_config_map = src._config_map;
 	}
 
-	// 启动多实例前通过命令行指定配置文件路径（如 -c node1.ini / node2.ini）
+	// 启动多实例前通过命令行指定配置文件路径（如 -c chat1.ini / chat2.ini）
 	static void SetConfigPath(const std::string& path) {
 		ConfigPathStorage() = path;
 	}

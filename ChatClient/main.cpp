@@ -42,15 +42,15 @@ int main(int argc, char *argv[])
     QString config_path = QDir::toNativeSeparators(app_path +
                                                    QDir::separator() + fileName);
 
-    // QSettings 以 ini 格式读配置：优先读 [ApiGateway]，兼容旧的 [GateServer]
+    // QSettings 以 ini 格式读配置：优先读 [GateServer]，兼容 [ApiGateway]
     QSettings settings(config_path, QSettings::IniFormat);
     // 日志级别可在 config.ini 的 [Log] level 里改（debug/info/warn/error）
     xulei::Logger::SetLevel(
         settings.value("Log/level", "debug").toString().toStdString());
-    QString gate_host = settings.value("ApiGateway/host",
-                            settings.value("GateServer/host")).toString();
-    QString gate_port = settings.value("ApiGateway/port",
-                            settings.value("GateServer/port")).toString();
+    QString gate_host = settings.value("GateServer/host",
+                            settings.value("ApiGateway/host")).toString();
+    QString gate_port = settings.value("GateServer/port",
+                            settings.value("ApiGateway/port")).toString();
     // 拼成 "http://localhost:8080" 存进全局变量，各界面再用它拼具体接口
     gate_url_prefix = "http://"+gate_host+":"+gate_port;
     // 窗口图标：Windows 下走 .pro 的 RC_ICONS（编译进 exe 资源），

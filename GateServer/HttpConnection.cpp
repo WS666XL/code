@@ -150,7 +150,7 @@ void HttpConnection::HandleReq() {
 
         // 命中：body 已由注册的处理函数写好
         _response.result(http::status::ok);
-        _response.set(http::field::server, "QingXun-ApiGateway");   // 服务器标识
+        _response.set(http::field::server, "QingXun-GateServer");   // 服务器标识
         WriteResponse();
         return;
     }
@@ -165,7 +165,7 @@ void HttpConnection::HandleReq() {
         }
 
         _response.result(http::status::ok);
-        _response.set(http::field::server, "QingXun-ApiGateway");
+        _response.set(http::field::server, "QingXun-GateServer");
         WriteResponse();
         return;
     }
